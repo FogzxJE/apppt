@@ -6,11 +6,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   atom,
   createTLStore,
-  defaultAssetUtils,
   defaultBindingUtils,
   defaultShapeUtils,
   Tldraw,
-  useTldrawCurrentUser,
+  useTldrawUser,
   type Editor,
   type TLComponents,
   type TLUserPreferences,
@@ -77,7 +76,6 @@ export function TldrawCanvas({
     createTLStore({
       shapeUtils: defaultShapeUtils,
       bindingUtils: defaultBindingUtils,
-      assetUtils: defaultAssetUtils,
       collaboration: {
         status: $collabStatus,
       },
@@ -97,7 +95,7 @@ export function TldrawCanvas({
   const [userPreferences, setUserPreferences] =
     useState<TLUserPreferences>(initialPrefs);
 
-  const tlUser = useTldrawCurrentUser({
+  const tlUser = useTldrawUser({
     userPreferences,
     setUserPreferences,
   });

@@ -125,14 +125,12 @@ export async function placeMaterialOnBoard(editor: Editor, file: File, options: 
 
   const pageWidth = Math.max(...pages.map((page) => page.width));
   let y = 120;
-  const shapeIds = [] as Array<ReturnType<Editor["createShape"]>["id"]>;
   pages.forEach((page, index) => {
     const width = Math.min(page.width, pageWidth);
     const height = page.height * (width / page.width);
     const assetId: TLAssetId = AssetRecordType.createId();
     editor.createAssets([{ id: assetId, typeName: "asset", type: "image", props: { name: page.name, src: urls[index], w: width, h: height, mimeType: page.mimeType, isAnimated: false }, meta: {} }]);
-    const shape = editor.createShape({ type: "image", x: 120, y, isLocked: true, props: { assetId, w: width, h: height } });
-    shapeIds.push(shape.id);
+    editor.createShape({ type: "image", x: 120, y, isLocked: true, props: { assetId, w: width, h: height } });
     y += height + PAGE_GAP;
   });
   options.onProgress?.({ stage: "placing", current: pages.length, total: pages.length, label: "Placing worksheet on the board..." });

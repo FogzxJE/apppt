@@ -5,16 +5,12 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import {
   atom,
   createPresenceStateDerivation,
-  createUserId,
   InstancePresenceRecordType,
   react,
-  UserRecordType,
   type Editor,
   type TLInstancePresence,
   type TLRecord,
   type TLStore,
-  type TLUser,
-  type TLUserId,
 } from "tldraw";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import type {
@@ -199,17 +195,15 @@ export function useSupabaseWhiteboardSync({
     );
 
     // 2. Local presence derivation + throttled cursor/viewport broadcast
-    const $syncUser = atom<TLUser>(
-      "brightboardSyncUser",
-      UserRecordType.create({
-        id: createUserId(participant.id),
-        name: participant.name,
-        color: participantColor,
-      })
-    );
-    const $localPresence = createPresenceStateDerivation($syncUser, {
-      instanceId: InstancePresenceRecordType.createId(participant.id),
-    })(store);
+    const syncUser = atom("brightboardSyncUser", {
+      id: participant.id,
+      name: participant.name,
+      color: participantColor,
+    });
+    const $localPresence = createPresenceStateDerivation(
+      syncUser,
+      InstancePresenceRecordType.createId(participant.id)
+    )(store);
 
     let lastPresenceSentAt = 0;
     let presenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -285,7 +279,7 @@ export function useSupabaseWhiteboardSync({
       const normalizedPresence: TLInstancePresence = {
         ...data.presence,
         id: InstancePresenceRecordType.createId(data.senderId),
-        userId: createUserId(data.senderId),
+        userId: data.senderId,
         currentPageId: targetPageId,
         // Normalize timestamp to receiver's clock so minor clock drift never hides cursors
         lastActivityTimestamp: Date.now(),
@@ -301,7 +295,7 @@ export function useSupabaseWhiteboardSync({
         followTeacherRef.current &&
         data.role === "teacher"
       ) {
-        const teacherUserId = createUserId(data.senderId);
+        const teacherUserId = data.senderId;
         if (activeEditor.getInstanceState().followingUserId !== teacherUserId) {
           activeEditor.startFollowingUser(teacherUserId);
         }
@@ -513,8 +507,8 @@ export function useSupabaseWhiteboardSync({
 
     // Locate connected teacher user ID from presence peers or existing store collaborators
     const teacherPeer = remotePeers.find((p) => p.role === "teacher");
-    let targetTeacherId: TLUserId | null = teacherPeer
-      ? createUserId(teacherPeer.id)
+    let targetTeacherId: string | null = teacherPeer
+      ? teacherPeer.id
       : null;
 
     if (!targetTeacherId) {
