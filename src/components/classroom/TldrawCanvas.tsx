@@ -118,11 +118,6 @@ export function TldrawCanvas({
     editor.updateInstanceState({ isReadonly: !studentDrawAllowed });
   }, [editor, participant.role, studentDrawAllowed]);
 
-  const components = useMemo<TLComponents>(() => ({
-    ...TLDRAW_COMPONENTS,
-    Toolbar: participant.role === "student" && !studentDrawAllowed ? null : undefined,
-  }), [participant.role, studentDrawAllowed]);
-
   useEffect(() => {
     $collabStatus.set(
       syncStatus === "live" || syncStatus === "preview" ? "online" : "offline"
@@ -154,14 +149,15 @@ export function TldrawCanvas({
 
   return (
     <div
-      className="w-full h-full relative whiteboard-touch-surface bg-white"
+      className="w-full h-full min-h-0 relative overflow-hidden whiteboard-touch-surface bg-white"
+      data-student-locked={participant.role === "student" && !studentDrawAllowed ? "true" : "false"}
       style={{ touchAction: "none" }}
     >
       <Tldraw
         store={store}
         user={tlUser}
         onMount={handleMount}
-        components={components}
+        components={TLDRAW_COMPONENTS}
       />
     </div>
   );

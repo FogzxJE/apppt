@@ -50,6 +50,11 @@ body {
   height: 20px;
 }
 
+/* Keep tldraw's default toolbar mounted so permission changes can reveal it. */
+[data-student-locked="true"] .tlui-layout__bottom {
+  display: none !important;
+}
+
 .whiteboard-dot-grid {
   background-color: #ffffff;
   background-image: radial-gradient(#cbd5e1 1.2px, transparent 1.2px);
