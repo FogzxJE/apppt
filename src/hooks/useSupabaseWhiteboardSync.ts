@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RealtimeChannel } from "@supabase/supabase-js";
 import {
   atom,
   AssetRecordType,
@@ -16,7 +15,7 @@ import {
   type TLStore,
 } from "tldraw";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
-import { getRoomTransport } from "@/lib/roomTransport";
+import { getRoomTransport, type RoomTransport } from "@/lib/roomTransport";
 import type {
   ParticipantIdentity,
   ClassroomBoardState,
@@ -176,7 +175,7 @@ export function useSupabaseWhiteboardSync({
   const [remoteAllowStudentDraw, setRemoteAllowStudentDraw] = useState(false);
   const [remoteBoardState, setRemoteBoardState] = useState<ClassroomBoardState | null>(null);
 
-  const channelRef = useRef<RealtimeChannel | null>(null);
+  const transportRef = useRef<RoomTransport | null>(null);
   const isSubscribedRef = useRef<boolean>(false);
   const hasAppliedInitialSnapshotRef = useRef<boolean>(false);
   const followTeacherRef = useRef<boolean>(followTeacher);
@@ -291,11 +290,8 @@ export function useSupabaseWhiteboardSync({
 
     const transport = getRoomTransport(roomId, participant.role, participant.name);
     if (!transport) return;
-    const roomChannel = transport.channel;
-    if (!roomChannel) return;
-    const channel: RealtimeChannel = roomChannel;
     const activeTransport = transport;
-    channelRef.current = channel;
+    transportRef.current = activeTransport;
     isSubscribedRef.current = false;
 
     const chunkBuffers = new Map<string, { messageType: SyncChunkPayload["messageType"]; totalChunks: number; chunks: string[] }>();
@@ -308,7 +304,7 @@ export function useSupabaseWhiteboardSync({
       const serialized = JSON.stringify(payload);
       const byteLength = new TextEncoder().encode(serialized).byteLength;
       if (byteLength <= MAX_BROADCAST_BYTES) {
-        await (channelRef.current ?? channel).send({ type: "broadcast", event: messageType, payload });
+        activeTransport.sendEvent(messageType, payload);
         return;
       }
 
@@ -316,17 +312,13 @@ export function useSupabaseWhiteboardSync({
       const chunkSize = Math.max(1, Math.floor(serialized.length * MAX_BROADCAST_BYTES / byteLength));
       const chunks = serialized.match(new RegExp(`[\\s\\S]{1,${chunkSize}}`, "g")) ?? [serialized];
       for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
-        await (channelRef.current ?? channel).send({
-          type: "broadcast",
-          event: "sync-chunk",
-          payload: {
+        activeTransport.sendEvent("sync-chunk", {
             senderId: participant.id,
             messageType,
             syncId,
             chunkIndex,
             totalChunks: chunks.length,
             data: chunks[chunkIndex],
-          } satisfies SyncChunkPayload,
         });
         if (chunkIndex < chunks.length - 1) await new Promise((resolve) => setTimeout(resolve, CHUNK_DELAY_MS));
       }
@@ -462,8 +454,8 @@ export function useSupabaseWhiteboardSync({
       const classroomState = getClassroomBoardState();
       classroomState.revision = boardRevisionRef.current;
       await sendRoomMessage({ type: "board-state", state: classroomState, stateUrl: statePayload.stateUrl, currentPageId: statePayload.currentPageId });
-      await channel.send({ type: "broadcast", event: "board-state-sync", payload: statePayload });
-      await channel.track({
+      activeTransport.sendEvent("board-state-sync", statePayload);
+      await activeTransport.track({
         id: participant.id,
         name: participant.name,
         role: participant.role,
@@ -713,19 +705,15 @@ export function useSupabaseWhiteboardSync({
       if (!presence) return;
 
       lastPresenceSentAt = Date.now();
-      void channel.send({
-        type: "broadcast",
-        event: "cursor_presence",
-        payload: {
-          senderId: participant.id,
-          role: participant.role,
-          presence,
-        } satisfies CursorPresencePayload,
+      activeTransport.sendEvent("cursor_presence", {
+        senderId: participant.id,
+        role: participant.role,
+        presence,
       });
 
       if (participant.role === "teacher") {
         const teacherView = getTeacherView();
-        void channel.track({
+        void activeTransport.track({
           id: participant.id,
           name: participant.name,
           role: participant.role,
@@ -738,7 +726,7 @@ export function useSupabaseWhiteboardSync({
           updatedAt: latestBoardStateRef.current?.updatedAt,
           boardState: getClassroomBoardState(),
         } satisfies PresenceTrackState);
-        void channel.send({ type: "broadcast", event: "teacher_view", payload: teacherView });
+        activeTransport.sendEvent("teacher_view", teacherView);
       }
     }
 
@@ -764,26 +752,26 @@ export function useSupabaseWhiteboardSync({
       }
     });
 
-    channel.on("broadcast", { event: "teacher_view" }, (msg) => {
+    activeTransport.on("teacher_view", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as TeacherViewPayload | undefined;
       if (!data || data.senderId === participant.id) return;
       applyTeacherView(data);
     });
 
-    channel.on("broadcast", { event: "classroom-control" }, (msg) => {
+    activeTransport.on("classroom-control", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as ClassroomControlPayload | undefined;
       if (!data || data.senderId === participant.id) return;
       applyTeacherView(data);
     });
 
-    channel.on("broadcast", { event: "board-state" }, (msg) => {
+    activeTransport.on("board-state", (msg) => {
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as RoomMessage;
       if (data.type === "board-state") handleRoomMessage(data);
     });
 
-    channel.on("broadcast", { event: "board-state-sync" }, (msg) => {
+    activeTransport.on("board-state-sync", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as BoardStateSyncPayload | undefined;
       if (!data || data.senderId === participant.id || roleRef.current !== "student") return;
@@ -794,20 +782,20 @@ export function useSupabaseWhiteboardSync({
       });
     });
 
-    channel.on("broadcast", { event: "room-msg" }, (msg) => {
+    activeTransport.on("room-msg", (msg) => {
       const payload = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as RoomMessage;
       handleRoomMessage(payload);
     });
 
     // 3. Incoming Realtime Broadcast Handlers
-    channel.on("broadcast", { event: "board-patch" }, (msg) => {
+    activeTransport.on("board-patch", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as StoreDiffPayload | undefined;
       if (!data || data.senderId === participant.id) return;
       applyStoreDiff(data);
     });
 
-    channel.on("broadcast", { event: "sync-chunk" }, (msg) => {
+    activeTransport.on("sync-chunk", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SyncChunkPayload | undefined;
       if (!data || data.senderId === participant.id) return;
@@ -825,7 +813,7 @@ export function useSupabaseWhiteboardSync({
       }
     });
 
-    channel.on("broadcast", { event: "cursor_presence" }, (msg) => {
+    activeTransport.on("cursor_presence", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as CursorPresencePayload | undefined;
       if (!data || data.senderId === participant.id || !data.presence) return;
@@ -849,27 +837,27 @@ export function useSupabaseWhiteboardSync({
 
     });
 
-    channel.on("broadcast", { event: "sync_request" }, (msg) => {
+    activeTransport.on("sync_request", (msg) => {
       if (isDisposed || !isSubscribedRef.current) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SyncRequestPayload | undefined;
       if (!data || data.senderId === participant.id) return;
 
       if (participant.role !== "teacher") return;
       void (latestBoardStateRef.current
-        ? channel.send({ type: "broadcast", event: "board-state-sync", payload: latestBoardStateRef.current })
+        ? activeTransport.sendEvent("board-state-sync", latestBoardStateRef.current)
         : publishBoardState());
     });
 
-    channel.on("broadcast", { event: "request-board-sync" }, (msg) => {
+    activeTransport.on("request-board-sync", (msg) => {
       if (isDisposed || participant.role !== "teacher") return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SyncRequestPayload | undefined;
       if (!data || data.senderId === participant.id) return;
       void (latestBoardStateRef.current
-        ? channel.send({ type: "broadcast", event: "board-state-sync", payload: latestBoardStateRef.current })
+        ? activeTransport.sendEvent("board-state-sync", latestBoardStateRef.current)
         : publishBoardState());
     });
 
-    channel.on("broadcast", { event: "sync_snapshot" }, (msg) => {
+    activeTransport.on("sync_snapshot", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SyncSnapshotPayload | undefined;
       if (!data || data.senderId === participant.id) return;
@@ -878,7 +866,7 @@ export function useSupabaseWhiteboardSync({
       applySnapshot(data);
     });
 
-    channel.on("broadcast", { event: "spotlight_state" }, (msg) => {
+    activeTransport.on("spotlight_state", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SpotlightStatePayload | undefined;
       if (!data || data.senderId === participant.id) return;
@@ -890,9 +878,9 @@ export function useSupabaseWhiteboardSync({
     });
 
     // 4. Presence join/leave/sync handlers
-    channel.on("presence", { event: "sync" }, () => {
+    activeTransport.on("presence:sync", () => {
       if (isDisposed) return;
-      const state = channel.presenceState<PresenceTrackState>();
+      const state = activeTransport.presenceState<PresenceTrackState>();
       const peers: PeerSummary[] = [];
 
       for (const [key, presences] of Object.entries(state)) {
@@ -924,11 +912,7 @@ export function useSupabaseWhiteboardSync({
             allowStudentDraw: Boolean(latest.allowStudentDraw),
           });
           if (!store.allRecords().some((record) => record.typeName === "shape")) {
-            void channel.send({
-              type: "broadcast",
-              event: "request-board-sync",
-              payload: { senderId: participant.id } satisfies SyncRequestPayload,
-            });
+            activeTransport.sendEvent("request-board-sync", { senderId: participant.id } satisfies SyncRequestPayload);
           }
         }
       }
@@ -945,7 +929,8 @@ export function useSupabaseWhiteboardSync({
       }
     });
 
-    channel.on("presence", { event: "leave" }, ({ key }) => {
+    activeTransport.on("presence:leave", (raw) => {
+      const { key } = raw as { key?: string };
       if (isDisposed || !key || key === participant.id) return;
       const presenceId = InstancePresenceRecordType.createId(key);
       store.mergeRemoteChanges(() => {
@@ -964,7 +949,7 @@ export function useSupabaseWhiteboardSync({
         setSyncStatus("live");
         setSyncError(null);
 
-        void channel.track({
+        void activeTransport.track({
           id: participant.id,
           name: participant.name,
           role: participant.role,
@@ -981,17 +966,9 @@ export function useSupabaseWhiteboardSync({
           } : {}),
         } satisfies PresenceTrackState);
 
-        void channel.send({
-          type: "broadcast",
-          event: "sync_request",
-          payload: { senderId: participant.id } satisfies SyncRequestPayload,
-        });
+        activeTransport.sendEvent("sync_request", { senderId: participant.id } satisfies SyncRequestPayload);
         if (participant.role === "student") {
-          void channel.send({
-            type: "broadcast",
-            event: "request-board-sync",
-            payload: { senderId: participant.id } satisfies SyncRequestPayload,
-          });
+          activeTransport.sendEvent("request-board-sync", { senderId: participant.id } satisfies SyncRequestPayload);
         }
 
         sendLatestPresence();
@@ -999,21 +976,17 @@ export function useSupabaseWhiteboardSync({
           teacherViewTimer = setInterval(() => {
             if (!isSubscribedRef.current || isDisposed) return;
             const teacherView = getTeacherView();
-            void channel.send({ type: "broadcast", event: "teacher_view", payload: teacherView });
+            activeTransport.sendEvent("teacher_view", teacherView);
             const boardState = getLocalBoardState();
             if (boardState.pageId !== lastPublishedPageIdRef.current) void publishBoardState();
-            void channel.send({
-              type: "broadcast",
-              event: "classroom-control",
-              payload: {
+            activeTransport.sendEvent("classroom-control", {
                 senderId: participant.id,
                 role: "teacher",
                 pageId: boardState.pageId,
                 camera: boardState.camera,
                 allowStudentDraw: allowStudentDrawRef.current,
-              } satisfies ClassroomControlPayload,
-            });
-            void channel.track({
+              } satisfies ClassroomControlPayload);
+            void activeTransport.track({
               id: participant.id,
               name: participant.name,
               role: participant.role,
@@ -1029,11 +1002,7 @@ export function useSupabaseWhiteboardSync({
         } else {
           boardRetryTimer = setInterval(() => {
             if (isDisposed || !teacherPresentRef.current || boardRevisionRef.current !== 0 || store.allRecords().some((record) => record.typeName === "shape")) return;
-            void channel.send({
-              type: "broadcast",
-              event: "request-board-sync",
-              payload: { senderId: participant.id } satisfies SyncRequestPayload,
-            });
+            activeTransport.sendEvent("request-board-sync", { senderId: participant.id } satisfies SyncRequestPayload);
           }, 3000);
         }
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
@@ -1050,7 +1019,7 @@ export function useSupabaseWhiteboardSync({
     return () => {
       isDisposed = true;
       isSubscribedRef.current = false;
-      channelRef.current = null;
+      transportRef.current = null;
       if (diffFlushTimer !== null) clearTimeout(diffFlushTimer);
       if (presenceTimer !== null) clearTimeout(presenceTimer);
       if (teacherViewTimer !== null) clearInterval(teacherViewTimer);
@@ -1075,11 +1044,11 @@ export function useSupabaseWhiteboardSync({
 
   // Keep Teacher's Spotlight state synced in Presence & Broadcast
   useEffect(() => {
-    const channel = channelRef.current;
-    if (!channel || !isSubscribedRef.current) return;
+    const transport = transportRef.current;
+    if (!transport || !isSubscribedRef.current) return;
     if (participant.role !== "teacher") return;
 
-    void channel.track({
+    void transport.track({
       id: participant.id,
       name: participant.name,
       role: participant.role,
@@ -1094,27 +1063,19 @@ export function useSupabaseWhiteboardSync({
 
     const boardState = getLocalBoardState();
     void boardStatePublisherRef.current?.();
-    void channel.send({
-      type: "broadcast",
-      event: "classroom-control",
-      payload: {
+    transport.sendEvent("classroom-control", {
         senderId: participant.id,
         role: "teacher",
         pageId: boardState.pageId,
         camera: boardState.camera,
         allowStudentDraw,
-      } satisfies ClassroomControlPayload,
-    });
+      } satisfies ClassroomControlPayload);
 
-    void channel.send({
-      type: "broadcast",
-      event: "spotlight_state",
-      payload: {
+    transport.sendEvent("spotlight_state", {
         senderId: participant.id,
         role: "teacher",
         active: followTeacher,
-      } satisfies SpotlightStatePayload,
-    });
+      } satisfies SpotlightStatePayload);
   }, [
     allowStudentDraw,
     getLocalBoardState,

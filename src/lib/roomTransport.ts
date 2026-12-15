@@ -6,6 +6,7 @@ import type { ClassroomBoardState, RoomMessage, UserRole } from "@/types/classro
 
 export type RoomTransportListener = (message: RoomMessage) => void;
 export type RoomTransportStatus = "SUBSCRIBED" | "CHANNEL_ERROR" | "TIMED_OUT" | "CLOSED" | string;
+type RoomTransportEventListener = (payload: unknown) => void;
 
 interface RoomIdentity {
   role: UserRole;
@@ -14,13 +15,15 @@ interface RoomIdentity {
 
 class RoomTransport {
   readonly roomId: string;
-  readonly channel: RealtimeChannel | null;
+  private readonly channel: RealtimeChannel | null;
   private identity: RoomIdentity;
   private dataChannel: RTCDataChannel | null = null;
   private readonly listeners = new Set<RoomTransportListener>();
   private readonly statusListeners = new Set<(status: RoomTransportStatus, error?: unknown) => void>();
+  private readonly eventListeners = new Map<string, Set<RoomTransportEventListener>>();
   private readonly outboundQueue: RoomMessage[] = [];
   private subscribed = false;
+  private channelInitialized = false;
   private latestBoardState: ClassroomBoardState | null = null;
 
   constructor(roomId: string, identity: RoomIdentity) {
@@ -41,8 +44,19 @@ class RoomTransport {
         const msg = ((raw as { payload?: unknown } | undefined)?.payload ?? raw) as RoomMessage;
         this.dispatch(msg, "RT");
       })
+      .on("broadcast", { event: "teacher_view" }, (raw) => this.emitEvent("teacher_view", this.unwrap(raw)))
+      .on("broadcast", { event: "classroom-control" }, (raw) => this.emitEvent("classroom-control", this.unwrap(raw)))
+      .on("broadcast", { event: "board-state" }, (raw) => this.emitEvent("board-state", this.unwrap(raw)))
+      .on("broadcast", { event: "board-state-sync" }, (raw) => this.emitEvent("board-state-sync", this.unwrap(raw)))
+      .on("broadcast", { event: "board-patch" }, (raw) => this.emitEvent("board-patch", this.unwrap(raw)))
+      .on("broadcast", { event: "sync-chunk" }, (raw) => this.emitEvent("sync-chunk", this.unwrap(raw)))
+      .on("broadcast", { event: "cursor_presence" }, (raw) => this.emitEvent("cursor_presence", this.unwrap(raw)))
+      .on("broadcast", { event: "sync_request" }, (raw) => this.emitEvent("sync_request", this.unwrap(raw)))
+      .on("broadcast", { event: "request-board-sync" }, (raw) => this.emitEvent("request-board-sync", this.unwrap(raw)))
+      .on("broadcast", { event: "sync_snapshot" }, (raw) => this.emitEvent("sync_snapshot", this.unwrap(raw)))
+      .on("broadcast", { event: "spotlight_state" }, (raw) => this.emitEvent("spotlight_state", this.unwrap(raw)))
       .on("presence", { event: "sync" }, () => {
-        const state = this.channel?.presenceState<{ boardState?: ClassroomBoardState }>() ?? {};
+        const state = this.presenceState<{ boardState?: ClassroomBoardState }>();
         for (const presences of Object.values(state)) {
           const boardState = presences.at(-1)?.boardState;
           if (boardState) {
@@ -50,14 +64,22 @@ class RoomTransport {
             this.dispatch({ type: "board-state", state: boardState }, "Presence");
           }
         }
+        this.emitEvent("presence:sync", undefined);
+      })
+      .on("presence", { event: "leave" }, (raw) => {
+        this.emitEvent("presence:leave", raw);
       });
+    this.channelInitialized = true;
     void this.channel.subscribe((status, error) => {
       this.subscribed = status === "SUBSCRIBED";
       for (const listener of this.statusListeners) listener(status, error);
       if (!this.subscribed) return;
       while (this.outboundQueue.length > 0) {
         const queued = this.outboundQueue.shift();
-        if (queued) void this.sendRealtime(queued);
+        if (!queued) continue;
+        const internal = queued as RoomMessage & { __event?: string; __payload?: unknown };
+        if (internal.__event) void this.channel?.send({ type: "broadcast", event: internal.__event, payload: internal.__payload });
+        else void this.sendRealtime(queued);
       }
     });
   }
@@ -68,6 +90,26 @@ class RoomTransport {
 
   getLatestBoardState(): ClassroomBoardState | null {
     return this.latestBoardState;
+  }
+
+  on(event: string, listener: RoomTransportEventListener): () => void {
+    const listeners = this.eventListeners.get(event) ?? new Set<RoomTransportEventListener>();
+    listeners.add(listener);
+    this.eventListeners.set(event, listeners);
+    return () => listeners.delete(listener);
+  }
+
+  presenceState<T>(): Record<string, T[]> {
+    return (this.channel?.presenceState() ?? {}) as Record<string, T[]>;
+  }
+
+  async track(state: Record<string, unknown>): Promise<void> {
+    if (this.channel && this.subscribed) await this.channel.track(state);
+  }
+
+  sendEvent(event: string, payload: unknown): void {
+    if (this.subscribed) void this.channel?.send({ type: "broadcast", event, payload });
+    else this.outboundQueue.push({ type: "room-msg", __event: event, __payload: payload } as unknown as RoomMessage);
   }
 
   subscribe(listener: RoomTransportListener): () => void {
@@ -121,6 +163,14 @@ class RoomTransport {
       await this.channel.track({ role: "teacher", name: this.identity.name, boardState: message.state });
     }
     await this.channel.send({ type: "broadcast", event: "room-msg", payload: message });
+  }
+
+  private unwrap(raw: unknown): unknown {
+    return (raw as { payload?: unknown } | undefined)?.payload ?? raw;
+  }
+
+  private emitEvent(event: string, payload: unknown): void {
+    for (const listener of this.eventListeners.get(event) ?? []) listener(payload);
   }
 
   private dispatch(message: RoomMessage, via: "DC" | "RT" | "Presence"): void {
