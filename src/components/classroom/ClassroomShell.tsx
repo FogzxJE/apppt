@@ -193,6 +193,10 @@ export function ClassroomShell({
         slides: [],
         currentSlideIndex: 0,
       }));
+      getRoomTransport(roomId, "teacher", participant.name)?.send({
+        type: "clear-annotations",
+        senderRole: "teacher",
+      });
       void broadcastFullBoardSyncRef.current?.();
     }
 

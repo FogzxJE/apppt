@@ -53,8 +53,23 @@ export interface ClassroomBoardState {
   revision: number;
 }
 
+export interface ClassroomShapePatchItem {
+  shape: unknown;
+  slideIndex: number;
+}
+
 export type RoomMessage =
   | { type: "board-state"; state: ClassroomBoardState; stateUrl?: string; currentPageId?: string }
   | { type: "classroom-control"; allowStudentDraw: boolean; currentSlideIndex?: number }
   | { type: "request-board-state" }
-  | { type: "board-patch"; added: unknown[]; updated: unknown[]; removed: string[]; slideIndex?: number; currentPageId?: string };
+  | {
+      type: "board-patch";
+      senderRole?: UserRole;
+      upsert?: ClassroomShapePatchItem[];
+      added?: unknown[];
+      updated?: unknown[];
+      removed: string[];
+      slideIndex?: number;
+      currentPageId?: string;
+    }
+  | { type: "clear-annotations"; senderRole?: UserRole };
