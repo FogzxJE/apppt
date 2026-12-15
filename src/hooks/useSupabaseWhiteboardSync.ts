@@ -292,16 +292,15 @@ export function useSupabaseWhiteboardSync({
         isApplyingRemoteRef.current = false;
       }
     }
-    return editor.store.listen(
-      (entry) => {
-        if (isApplyingRemoteRef.current) return;
-        if ((entry as { source?: string }).source !== "user") return;
-        if (boardPatchSenderRef.current) boardPatchSenderRef.current(entry);
-        else pendingLocalEntriesRef.current.push(entry);
-      },
-      { source: "user", scope: "document" },
-    );
+    return undefined;
   }, [editor, participant.role]);
+
+  const sendLocalStoreEntry = useCallback((entry: unknown) => {
+    if (isApplyingRemoteRef.current) return;
+    if ((entry as { source?: string }).source !== "user") return;
+    if (boardPatchSenderRef.current) boardPatchSenderRef.current(entry);
+    else pendingLocalEntriesRef.current.push(entry);
+  }, []);
 
   const participantColor = getParticipantColor(participant.role);
 
@@ -1273,6 +1272,8 @@ export function useSupabaseWhiteboardSync({
     remotePeers,
     remoteAllowStudentDraw,
     remoteBoardState,
+    sendLocalStoreEntry,
+    isApplyingRemoteRef,
     teacherSpotlightActive: remotePeers.some(
       (p) => p.role === "teacher" && p.spotlightActive
     ),

@@ -25,6 +25,7 @@ import type {
 } from "@/types/classroom";
 import type { RoomMessage } from "@/types/classroom";
 import type { ClassroomBoardState } from "@/types/classroom";
+import { getRoomTransport } from "@/lib/roomTransport";
 
 const TLDRAW_COMPONENTS: TLComponents = {
   DebugPanel: null,
@@ -112,7 +113,7 @@ export function TldrawCanvas({
     setUserPreferences,
   });
 
-  const { syncStatus, syncError, remotePeers, teacherSpotlightActive, remoteAllowStudentDraw, remoteBoardState } =
+  const { syncStatus, syncError, remotePeers, teacherSpotlightActive, remoteAllowStudentDraw, remoteBoardState, sendLocalStoreEntry, isApplyingRemoteRef } =
     useSupabaseWhiteboardSync({
       roomId,
       participant,
@@ -128,6 +129,28 @@ export function TldrawCanvas({
       roomMessageHandlerRef,
       roomMessageOpenRef,
     });
+
+  useEffect(() => {
+    if (!editor) return;
+    const transport = getRoomTransport(roomId, participant.role, participant.name);
+    console.log("[RoomSync] listener attached", {
+      role: participant.role,
+      roomId,
+      hasEditor: Boolean(editor),
+      senderId: transport?.clientId,
+    });
+    return editor.store.listen(
+      (entry) => {
+        console.log("[RoomSync] store event", {
+          role: participant.role,
+          source: entry.source,
+          isApplyingRemote: isApplyingRemoteRef.current,
+        });
+        sendLocalStoreEntry(entry);
+      },
+      { source: "user", scope: "document" },
+    );
+  }, [editor, isApplyingRemoteRef, participant.name, participant.role, roomId, sendLocalStoreEntry]);
 
   const studentDrawAllowed = participant.role === "teacher" ? allowStudentDraw : remoteAllowStudentDraw;
 
