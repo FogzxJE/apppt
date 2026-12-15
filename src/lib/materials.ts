@@ -30,15 +30,6 @@ function isPdf(file: File) {
   return file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error("Could not read material."));
-    reader.readAsDataURL(blob);
-  });
-}
-
 async function imageFileToPage(file: File): Promise<MaterialPage> {
   const url = URL.createObjectURL(file);
   try {
@@ -99,7 +90,9 @@ async function getPages(file: File, onProgress?: PlaceMaterialOptions["onProgres
 
 async function uploadOrEncode(page: MaterialPage, index: number, fileName: string, options: PlaceMaterialOptions): Promise<string> {
   const supabase = options.supabaseConfigured ? getSupabaseBrowserClient() : null;
-  if (!supabase) return blobToDataUrl(page.blob);
+  // Blob URLs keep local preview assets lightweight too; production always uses
+  // the public Supabase Storage URL below so it can be loaded by both peers.
+  if (!supabase) return URL.createObjectURL(page.blob);
 
   try {
     const path = `${crypto.randomUUID()}-${index}-${page.name.replace(/[^a-z0-9._-]/gi, "_")}`;

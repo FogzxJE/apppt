@@ -49,6 +49,7 @@ interface WhiteboardStageProps {
   lastMaterialNotice?: string | null;
   allowStudentDraw: boolean;
   onAllowStudentDrawChange: (next: boolean) => void;
+  connectedPeerName?: string | null;
 }
 
 export function WhiteboardStage({
@@ -63,6 +64,7 @@ export function WhiteboardStage({
   onAllowStudentDrawChange,
   boardResetCount,
   lastMaterialNotice,
+  connectedPeerName,
 }: WhiteboardStageProps) {
   const [copiedLink, setCopiedLink] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -128,7 +130,7 @@ export function WhiteboardStage({
   const peerLabel =
     syncMeta.remotePeers.length > 0
       ? syncMeta.remotePeers.map((p) => p.name).join(", ")
-      : null;
+      : connectedPeerName ?? null;
 
   const statusPill = (() => {
     switch (syncMeta.syncStatus) {

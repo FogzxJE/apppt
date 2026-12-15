@@ -28,9 +28,12 @@ const ROLE_COLORS: Record<UserRole, string> = {
 
 const STORE_DIFF_BATCH_MS = 32;
 const PRESENCE_THROTTLE_MS = 40;
+const MAX_BROADCAST_BYTES = 150_000;
+const CHUNK_DELAY_MS = 30;
 
 interface StoreDiffPayload {
   senderId: string;
+  currentPageId: TLPageId;
   upserts: TLRecord[];
   removed: TLRecord["id"][];
 }
@@ -49,6 +52,17 @@ interface SyncSnapshotPayload {
   senderId: string;
   targetId?: string;
   records: TLRecord[];
+  currentPageId: TLPageId;
+  allowStudentDraw: boolean;
+}
+
+interface SyncChunkPayload {
+  senderId: string;
+  messageType: "store_diff" | "sync_snapshot";
+  syncId: string;
+  chunkIndex: number;
+  totalChunks: number;
+  data: string;
 }
 
 interface SpotlightStatePayload {
@@ -99,6 +113,11 @@ function isDocumentRecord(record: TLRecord): boolean {
     record.typeName === "page" ||
     record.typeName === "document"
   );
+}
+
+function sortForApplication(records: TLRecord[]): TLRecord[] {
+  const rank: Record<string, number> = { asset: 0, page: 1, shape: 2 };
+  return [...records].sort((left, right) => (rank[left.typeName] ?? 3) - (rank[right.typeName] ?? 3));
 }
 
 export function useSupabaseWhiteboardSync({
@@ -154,6 +173,39 @@ export function useSupabaseWhiteboardSync({
     channelRef.current = channel;
     isSubscribedRef.current = false;
 
+    const chunkBuffers = new Map<string, { messageType: SyncChunkPayload["messageType"]; totalChunks: number; chunks: string[] }>();
+
+    async function sendSyncPayload(
+      messageType: SyncChunkPayload["messageType"],
+      payload: StoreDiffPayload | SyncSnapshotPayload
+    ) {
+      const serialized = JSON.stringify(payload);
+      const byteLength = new TextEncoder().encode(serialized).byteLength;
+      if (byteLength <= MAX_BROADCAST_BYTES) {
+        await channel.send({ type: "broadcast", event: messageType, payload });
+        return;
+      }
+
+      const syncId = `${participant.id}-${crypto.randomUUID()}`;
+      const chunkSize = Math.max(1, Math.floor(serialized.length * MAX_BROADCAST_BYTES / byteLength));
+      const chunks = serialized.match(new RegExp(`[\\s\\S]{1,${chunkSize}}`, "g")) ?? [serialized];
+      for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+        await channel.send({
+          type: "broadcast",
+          event: "sync-chunk",
+          payload: {
+            senderId: participant.id,
+            messageType,
+            syncId,
+            chunkIndex,
+            totalChunks: chunks.length,
+            data: chunks[chunkIndex],
+          } satisfies SyncChunkPayload,
+        });
+        if (chunkIndex < chunks.length - 1) await new Promise((resolve) => setTimeout(resolve, CHUNK_DELAY_MS));
+      }
+    }
+
     // 1. Batched document diff broadcast queue
     const pendingUpserts = new Map<string, TLRecord>();
     const pendingRemoves = new Set<TLRecord["id"]>();
@@ -169,14 +221,11 @@ export function useSupabaseWhiteboardSync({
       pendingUpserts.clear();
       pendingRemoves.clear();
 
-      void channel.send({
-        type: "broadcast",
-        event: "store_diff",
-        payload: {
-          senderId: participant.id,
-          upserts,
-          removed,
-        } satisfies StoreDiffPayload,
+      void sendSyncPayload("store_diff", {
+        senderId: participant.id,
+        currentPageId: activeEditor.getCurrentPageId(),
+        upserts,
+        removed,
       });
     }
 
@@ -243,6 +292,33 @@ export function useSupabaseWhiteboardSync({
       }
       activeEditor.setCamera(data.camera, { immediate: true });
       setRemoteAllowStudentDraw(data.allowStudentDraw);
+    }
+
+    function applyCurrentPage(pageId: TLPageId) {
+      if (activeEditor.getPages().some((page) => page.id === pageId) && activeEditor.getCurrentPageId() !== pageId) {
+        activeEditor.setCurrentPage(pageId);
+      }
+    }
+
+    function applyStoreDiff(data: StoreDiffPayload) {
+      store.mergeRemoteChanges(() => {
+        if (data.upserts?.length) store.put(sortForApplication(data.upserts));
+        if (data.removed?.length) {
+          const existing = data.removed.filter((id) => store.has(id));
+          if (existing.length) store.remove(existing);
+        }
+      });
+      if (participant.role === "student") applyCurrentPage(data.currentPageId);
+    }
+
+    function applySnapshot(data: SyncSnapshotPayload) {
+      if (data.records?.length) {
+        store.mergeRemoteChanges(() => store.put(sortForApplication(data.records)));
+      }
+      if (participant.role === "student") {
+        applyCurrentPage(data.currentPageId);
+        setRemoteAllowStudentDraw(data.allowStudentDraw);
+      }
     }
 
     function sendLatestPresence() {
@@ -312,18 +388,25 @@ export function useSupabaseWhiteboardSync({
       if (isDisposed) return;
       const data = payload as StoreDiffPayload | undefined;
       if (!data || data.senderId === participant.id) return;
+      applyStoreDiff(data);
+    });
 
-      store.mergeRemoteChanges(() => {
-        if (data.upserts?.length) {
-          store.put(data.upserts);
-        }
-        if (data.removed?.length) {
-          const existing = data.removed.filter((id) => store.has(id));
-          if (existing.length) {
-            store.remove(existing);
-          }
-        }
-      });
+    channel.on("broadcast", { event: "sync-chunk" }, ({ payload }) => {
+      if (isDisposed) return;
+      const data = payload as SyncChunkPayload | undefined;
+      if (!data || data.senderId === participant.id) return;
+      const buffer = chunkBuffers.get(data.syncId) ?? { messageType: data.messageType, totalChunks: data.totalChunks, chunks: [] };
+      buffer.chunks[data.chunkIndex] = data.data;
+      chunkBuffers.set(data.syncId, buffer);
+      if (buffer.chunks.filter(Boolean).length !== buffer.totalChunks) return;
+      chunkBuffers.delete(data.syncId);
+      try {
+        const decoded = JSON.parse(buffer.chunks.join("")) as StoreDiffPayload | SyncSnapshotPayload;
+        if (buffer.messageType === "store_diff") applyStoreDiff(decoded as StoreDiffPayload);
+        else applySnapshot(decoded as SyncSnapshotPayload);
+      } catch (cause) {
+        console.error("[Supabase Realtime] Could not reassemble whiteboard sync payload", cause);
+      }
     });
 
     channel.on("broadcast", { event: "cursor_presence" }, ({ payload }) => {
@@ -361,14 +444,26 @@ export function useSupabaseWhiteboardSync({
       );
       if (!hasContent) return;
 
-      void channel.send({
-        type: "broadcast",
-        event: "sync_snapshot",
-        payload: {
-          senderId: participant.id,
-          targetId: data.senderId,
-          records: docRecords,
-        } satisfies SyncSnapshotPayload,
+      if (participant.role !== "teacher") return;
+      void sendSyncPayload("sync_snapshot", {
+        senderId: participant.id,
+        targetId: data.senderId,
+        records: docRecords,
+        currentPageId: activeEditor.getCurrentPageId(),
+        allowStudentDraw,
+      });
+    });
+
+    channel.on("broadcast", { event: "request-board-sync" }, ({ payload }) => {
+      if (isDisposed || participant.role !== "teacher") return;
+      const data = payload as SyncRequestPayload | undefined;
+      if (!data || data.senderId === participant.id) return;
+      void sendSyncPayload("sync_snapshot", {
+        senderId: participant.id,
+        targetId: data.senderId,
+        records: store.allRecords().filter(isDocumentRecord),
+        currentPageId: activeEditor.getCurrentPageId(),
+        allowStudentDraw,
       });
     });
 
@@ -377,14 +472,8 @@ export function useSupabaseWhiteboardSync({
       const data = payload as SyncSnapshotPayload | undefined;
       if (!data || data.senderId === participant.id) return;
       if (data.targetId && data.targetId !== participant.id) return;
-      if (hasAppliedInitialSnapshotRef.current) return;
-
       hasAppliedInitialSnapshotRef.current = true;
-      if (!data.records?.length) return;
-
-      store.mergeRemoteChanges(() => {
-        store.put(data.records);
-      });
+      applySnapshot(data);
     });
 
     channel.on("broadcast", { event: "spotlight_state" }, ({ payload }) => {
@@ -422,6 +511,13 @@ export function useSupabaseWhiteboardSync({
             camera: latest.camera,
             allowStudentDraw: Boolean(latest.allowStudentDraw),
           });
+          if (!store.allRecords().some((record) => record.typeName === "shape")) {
+            void channel.send({
+              type: "broadcast",
+              event: "request-board-sync",
+              payload: { senderId: participant.id } satisfies SyncRequestPayload,
+            });
+          }
         }
       }
 
@@ -475,6 +571,13 @@ export function useSupabaseWhiteboardSync({
           event: "sync_request",
           payload: { senderId: participant.id } satisfies SyncRequestPayload,
         });
+        if (participant.role === "student" && !store.allRecords().some((record) => record.typeName === "shape")) {
+          void channel.send({
+            type: "broadcast",
+            event: "request-board-sync",
+            payload: { senderId: participant.id } satisfies SyncRequestPayload,
+          });
+        }
 
         sendLatestPresence();
         if (participant.role === "teacher") {

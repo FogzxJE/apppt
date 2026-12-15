@@ -108,6 +108,10 @@ export function ClassroomShell({
     setRemotePeers(meta.remotePeers);
   }, []);
 
+  const connectedPeer = daily.status === "live"
+    ? (daily.teacher?.local ? daily.student : daily.teacher)
+    : null;
+
   function handleQuickJoin(name: string, role: UserRole) {
     const identity: ParticipantIdentity = {
       id: createParticipantId(),
@@ -209,6 +213,7 @@ export function ClassroomShell({
           onAllowStudentDrawChange={setAllowStudentDraw}
           boardResetCount={boardResetCount}
           lastMaterialNotice={lastQueuedFileName}
+          connectedPeerName={connectedPeer && !connectedPeer.local ? connectedPeer.name : null}
         />
       </main>
 
