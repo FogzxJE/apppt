@@ -64,7 +64,7 @@ export type RoomMessage =
   | { type: "request-board-state" }
   | {
       type: "board-patch";
-      senderRole?: UserRole;
+      senderId?: string;
       upsert?: ClassroomShapePatchItem[];
       added?: unknown[];
       updated?: unknown[];
@@ -72,4 +72,4 @@ export type RoomMessage =
       slideIndex?: number;
       currentPageId?: string;
     }
-  | { type: "clear-annotations"; senderRole?: UserRole };
+  | { type: "clear-annotations"; senderId?: string };

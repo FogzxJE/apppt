@@ -16,6 +16,7 @@ interface RoomIdentity {
 
 class RoomTransport {
   readonly roomId: string;
+  readonly clientId: string = crypto.randomUUID();
   private readonly channel: RealtimeChannel | null;
   private identity: RoomIdentity;
   private dataChannel: RTCDataChannel | null = null;
@@ -184,15 +185,18 @@ class RoomTransport {
   }
 
   send(message: RoomMessage): void {
-    if (message.type === "board-state") {
-      this.boardState = message.state;
-      this.latestBoardState = message.state;
+    const wireMessage = message.type === "board-patch" || message.type === "clear-annotations"
+      ? { ...message, senderId: this.clientId }
+      : message;
+    if (wireMessage.type === "board-state") {
+      this.boardState = wireMessage.state;
+      this.latestBoardState = wireMessage.state;
       this.notifyBoardState();
     }
-    if (this.dataChannel?.readyState === "open") this.dataChannel.send(JSON.stringify(message));
-    if (this.subscribed) void this.sendRealtime(message);
-    else this.outboundQueue.push(message);
-    console.log("[RoomSync] sent", message.type);
+    if (this.dataChannel?.readyState === "open") this.dataChannel.send(JSON.stringify(wireMessage));
+    if (this.subscribed) void this.sendRealtime(wireMessage);
+    else this.outboundQueue.push(wireMessage);
+    console.log("[RoomSync] sent", wireMessage.type);
   }
 
   private boardStateMessage(state: ClassroomBoardState): RoomMessage {

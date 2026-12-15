@@ -195,7 +195,6 @@ export function ClassroomShell({
       }));
       getRoomTransport(roomId, "teacher", participant.name)?.send({
         type: "clear-annotations",
-        senderRole: "teacher",
       });
       void broadcastFullBoardSyncRef.current?.();
     }

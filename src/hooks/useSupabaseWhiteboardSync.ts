@@ -547,7 +547,6 @@ export function useSupabaseWhiteboardSync({
 
       const upserts = Array.from(pendingUpserts.values());
       const removed = Array.from(pendingRemoves.values());
-      const classroomState = getClassroomBoardState();
       pendingUpserts.clear();
       pendingRemoves.clear();
 
@@ -556,17 +555,24 @@ export function useSupabaseWhiteboardSync({
         const shape = record as unknown as { type?: string; isLocked?: boolean };
         return shape.type !== "image" && !shape.isLocked;
       });
+      const slideIndex = currentSlideIndexRef.current;
       if (interactiveRecords.length || removed.length) {
+        console.log("[RoomSync] outbound patch", {
+          senderId: activeTransport.clientId,
+          upsertCount: interactiveRecords.length,
+          removedCount: removed.length,
+          slideIndex,
+          role: roleRef.current,
+        });
         void sendRoomMessage({
           type: "board-patch",
-          senderRole: participant.role,
           upsert: interactiveRecords.map((shape) => ({
             shape,
-            slideIndex: extractSlideIndex((shape as unknown as { parentId?: TLPageId }).parentId, classroomState.currentSlideIndex),
+            slideIndex: extractSlideIndex((shape as unknown as { parentId?: TLPageId }).parentId, slideIndex),
           } satisfies ClassroomShapePatchItem)),
           removed: removed.map(String).filter((id) => !id.startsWith("shape:slide-")),
           currentPageId: getBoardState().pageId,
-          slideIndex: classroomState.currentSlideIndex,
+          slideIndex,
         });
       }
 
@@ -575,7 +581,7 @@ export function useSupabaseWhiteboardSync({
         currentPageId: getBoardState().pageId,
         upserts: interactiveRecords,
         removed: removed.filter((id) => !String(id).startsWith("shape:slide-")),
-        slideIndex: classroomState.currentSlideIndex,
+        slideIndex,
       });
     }
 
@@ -717,6 +723,15 @@ export function useSupabaseWhiteboardSync({
       } finally {
         isApplyingRemoteRef.current = false;
       }
+      const targetPageId = data.slideIndex !== undefined && editorRef.current?.getPages().some((page) => page.id === createSlidePageId(data.slideIndex as number))
+        ? createSlidePageId(data.slideIndex as number)
+        : editorRef.current?.getCurrentPageId();
+      console.log("[RoomSync] applied patch", {
+        senderId: data.senderId,
+        targetPageId,
+        shapeCount: data.upsertItems?.length ?? data.upserts?.length ?? 0,
+        removedCount: data.removed?.length ?? 0,
+      });
       if (roleRef.current === "student") applyCurrentPage(data.currentPageId);
       if (roleRef.current === "student" && !editorRef.current) {
         pendingControlRef.current = { pageId: data.currentPageId, camera: { x: 0, y: 0, z: 1 }, allowStudentDraw: allowStudentDrawRef.current };
@@ -791,7 +806,7 @@ export function useSupabaseWhiteboardSync({
           slideIndex: extractSlideIndex((shape as unknown as { parentId?: TLPageId }).parentId, fallback),
         } satisfies ClassroomShapePatchItem));
       if (upsert.length === 0) return;
-      void sendRoomMessage({ type: "board-patch", senderRole: "teacher", upsert, removed: [] });
+      void sendRoomMessage({ type: "board-patch", upsert, removed: [] });
     }
 
     stateUrlApplierRef.current = applyStateUrl;
@@ -819,12 +834,12 @@ export function useSupabaseWhiteboardSync({
         return;
       }
       if (message.type === "clear-annotations") {
-        if (message.senderRole === roleRef.current) return;
+        if (message.senderId === activeTransport.clientId) return;
         removeUserAnnotations();
         return;
       }
       if (message.type === "board-patch") {
-        if (message.senderRole === roleRef.current) return;
+        if (message.senderId === activeTransport.clientId) return;
         const upsert = message.upsert ?? [
           ...(message.added ?? []),
           ...(message.updated ?? []),
@@ -911,7 +926,7 @@ export function useSupabaseWhiteboardSync({
     activeTransport.on("teacher_view", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as TeacherViewPayload | undefined;
-      if (!data || data.senderId === participant.id) return;
+      if (!data || data.senderId === activeTransport.clientId) return;
       applyTeacherView(data);
     });
 
@@ -947,7 +962,7 @@ export function useSupabaseWhiteboardSync({
     activeTransport.on("board-patch", (msg) => {
       if (isDisposed) return;
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as StoreDiffPayload | undefined;
-      if (!data || data.senderId === participant.id) return;
+      if (!data || data.senderId === activeTransport.clientId) return;
       applyStoreDiff(data);
     });
 
