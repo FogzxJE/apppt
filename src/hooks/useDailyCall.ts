@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { getRoomTransport } from "@/lib/roomTransport";
 import type { ParticipantIdentity, RoomMessage, UserRole, VideoCallState } from "@/types/classroom";
 
 const ICE_SERVERS: RTCIceServer[] = [
@@ -51,6 +52,7 @@ export function useDailyCall({ roomId, participant, configured, enabled, roomMes
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
+  const roomTransportRef = useRef<ReturnType<typeof getRoomTransport>>(null);
   const remotePeerRef = useRef<WebRTCPeerParticipant | null>(null);
   const [remotePeer, setRemotePeer] = useState<WebRTCPeerParticipant | null>(null);
   const [localPreview, setLocalPreview] = useState<MediaStream | null>(null);
@@ -77,6 +79,10 @@ export function useDailyCall({ roomId, participant, configured, enabled, roomMes
   }), [callState, localAudioTrack, localVideoTrack, participant.id, participant.name, participant.role]);
 
   const sendRoomMessage = useCallback((message: RoomMessage) => {
+    if (roomTransportRef.current) {
+      roomTransportRef.current.send(message);
+      return;
+    }
     const dataChannel = dataChannelRef.current;
     if (dataChannel?.readyState === "open") {
       dataChannel.send(JSON.stringify(message));
@@ -100,6 +106,11 @@ export function useDailyCall({ roomId, participant, configured, enabled, roomMes
   }, []);
   const attachDataChannel = useCallback((dataChannel: RTCDataChannel) => {
     if (dataChannel.label !== "classroom-sync") return;
+    if (roomTransportRef.current) {
+      roomTransportRef.current.attachDataChannel(dataChannel);
+      dataChannelRef.current = dataChannel;
+      return;
+    }
     dataChannelRef.current = dataChannel;
     dataChannel.onopen = () => {
       console.log("[RoomSync] data channel open");
@@ -165,6 +176,7 @@ export function useDailyCall({ roomId, participant, configured, enabled, roomMes
     async function start() {
       if (!enabled) return;
       try {
+        roomTransportRef.current = getRoomTransport(roomId, participant.role, participant.name);
         const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
         if (cancelled) { stream.getTracks().forEach((track) => track.stop()); return; }
         localStreamRef.current = stream; cameraTrackRef.current = stream.getVideoTracks()[0] ?? null;
