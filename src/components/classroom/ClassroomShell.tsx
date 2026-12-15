@@ -107,7 +107,8 @@ export function ClassroomShell({
 
   const handleSyncMetaChange = useCallback((meta: WhiteboardSyncMeta) => {
     setRemotePeers(meta.remotePeers);
-  }, []);
+    if (participant?.role === "student") setAllowStudentDraw(meta.allowStudentDraw);
+  }, [participant]);
 
   const connectedPeer = daily.status === "live"
     ? (daily.teacher?.local ? daily.student : daily.teacher)
@@ -172,6 +173,7 @@ export function ClassroomShell({
         },
         { ignoreShapeLock: true }
       );
+      void broadcastFullBoardSyncRef.current?.();
     }
 
     setBoardResetCount((count) => count + 1);
@@ -217,6 +219,7 @@ export function ClassroomShell({
           lastMaterialNotice={lastQueuedFileName}
           connectedPeerName={connectedPeer && !connectedPeer.local ? connectedPeer.name : null}
           broadcastFullBoardSyncRef={broadcastFullBoardSyncRef}
+          materialsBucket={integrationStatus.materialsBucket}
         />
       </main>
 

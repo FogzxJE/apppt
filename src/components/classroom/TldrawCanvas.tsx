@@ -51,6 +51,7 @@ interface TldrawCanvasProps {
   onEditorReady?: (editor: Editor | null) => void;
   allowStudentDraw: boolean;
   broadcastFullBoardSyncRef?: { current: (() => Promise<void>) | null };
+  materialsBucket: string;
 }
 
 export function TldrawCanvas({
@@ -63,6 +64,7 @@ export function TldrawCanvas({
   onEditorReady,
   allowStudentDraw,
   broadcastFullBoardSyncRef,
+  materialsBucket,
 }: TldrawCanvasProps) {
   const [editor, setEditor] = useState<Editor | null>(null);
 
@@ -112,6 +114,7 @@ export function TldrawCanvas({
       onFollowTeacherChange,
       allowStudentDraw,
       broadcastFullBoardSyncRef,
+      materialsBucket,
     });
 
   const studentDrawAllowed = participant.role === "teacher" ? allowStudentDraw : remoteAllowStudentDraw;

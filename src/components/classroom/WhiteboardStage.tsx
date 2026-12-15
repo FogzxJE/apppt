@@ -51,6 +51,7 @@ interface WhiteboardStageProps {
   onAllowStudentDrawChange: (next: boolean) => void;
   connectedPeerName?: string | null;
   broadcastFullBoardSyncRef?: { current: (() => Promise<void>) | null };
+  materialsBucket: string;
 }
 
 export function WhiteboardStage({
@@ -67,6 +68,7 @@ export function WhiteboardStage({
   lastMaterialNotice,
   connectedPeerName,
   broadcastFullBoardSyncRef,
+  materialsBucket,
 }: WhiteboardStageProps) {
   const [copiedLink, setCopiedLink] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -212,7 +214,7 @@ export function WhiteboardStage({
               syncMeta.syncError
                 ? `Supabase Realtime error: ${syncMeta.syncError}`
                 : integrationStatus.supabaseConfigured
-                ? `Realtime channel room-${roomId}`
+                ? `Realtime channel room-whiteboard-${roomId}`
                 : "Add Supabase keys in .env.local to enable live multi-user sync"
             }
           >
@@ -336,6 +338,7 @@ export function WhiteboardStage({
             onEditorReady={handleEditorReady}
           allowStudentDraw={allowStudentDraw}
           broadcastFullBoardSyncRef={broadcastFullBoardSyncRef}
+          materialsBucket={materialsBucket}
         />
       </div>
     </div>
