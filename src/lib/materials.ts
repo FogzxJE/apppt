@@ -1,10 +1,9 @@
 "use client";
 
-import { AssetRecordType, type Editor, type TLAssetId } from "tldraw";
+import { AssetRecordType, PageRecordType, type Editor, type TLAssetId } from "tldraw";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 const MAX_IMAGE_WIDTH = 1600;
-const PAGE_GAP = 80;
 
 export interface MaterialProgress {
   stage: "reading" | "rendering" | "uploading" | "placing";
@@ -123,16 +122,26 @@ export async function placeMaterialOnBoard(editor: Editor, file: File, options: 
     urls.push(await uploadOrEncode(pages[index], index, file.name, options));
   }
 
-  const pageWidth = Math.max(...pages.map((page) => page.width));
-  let y = 120;
+  const existingPages = editor.getPages();
+  const basePage = existingPages[0];
+
   pages.forEach((page, index) => {
-    const width = Math.min(page.width, pageWidth);
-    const height = page.height * (width / page.width);
+    const width = page.width;
+    const height = page.height;
     const assetId: TLAssetId = AssetRecordType.createId();
+    const pageId = index === 0 && basePage
+      ? basePage.id
+      : PageRecordType.createId(`material-${crypto.randomUUID()}`);
+    if (index === 0 && basePage) {
+      editor.updatePage({ id: basePage.id, name: "Page 1" });
+    } else {
+      editor.createPage({ id: pageId, name: `Page ${index + 1}` });
+    }
+    editor.setCurrentPage(pageId);
     editor.createAssets([{ id: assetId, typeName: "asset", type: "image", props: { name: page.name, src: urls[index], w: width, h: height, mimeType: page.mimeType, isAnimated: false }, meta: {} }]);
-    editor.createShape({ type: "image", x: 120, y, isLocked: true, props: { assetId, w: width, h: height } });
-    y += height + PAGE_GAP;
+    editor.createShape({ type: "image", x: 0, y: 0, isLocked: true, props: { assetId, w: width, h: height } });
   });
+  if (basePage) editor.setCurrentPage(basePage);
   options.onProgress?.({ stage: "placing", current: pages.length, total: pages.length, label: "Placing worksheet on the board..." });
   editor.zoomToFit({ animation: { duration: 500 } });
   return pages.length;

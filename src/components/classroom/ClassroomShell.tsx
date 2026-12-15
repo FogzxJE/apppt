@@ -73,6 +73,7 @@ export function ClassroomShell({
 
   // Classroom UI states
   const [followTeacher, setFollowTeacher] = useState<boolean>(false);
+  const [allowStudentDraw, setAllowStudentDraw] = useState<boolean>(false);
   const [remotePeers, setRemotePeers] = useState<PeerSummary[]>([]);
   const [clearModalOpen, setClearModalOpen] = useState<boolean>(false);
   const [boardResetCount, setBoardResetCount] = useState<number>(0);
@@ -150,9 +151,17 @@ export function ClassroomShell({
     if (editor) {
       editor.run(
         () => {
-          const shapeIds = Array.from(editor.getCurrentPageShapeIds());
-          if (shapeIds.length > 0) {
-            editor.deleteShapes(shapeIds);
+          const pages = editor.getPages();
+          const firstPage = pages[0];
+          if (firstPage) {
+            editor.setCurrentPage(firstPage);
+            for (const page of pages) {
+              const shapeIds = Array.from(editor.getPageShapeIds(page));
+              if (shapeIds.length > 0) editor.deleteShapes(shapeIds);
+              if (page.id !== firstPage.id) editor.deletePage(page);
+            }
+            editor.updatePage({ id: firstPage.id, name: "Page 1" });
+            editor.zoomToFit({ animation: { duration: 150 } });
           }
         },
         { ignoreShapeLock: true }
@@ -196,6 +205,8 @@ export function ClassroomShell({
           onFollowTeacherChange={setFollowTeacher}
           onSyncMetaChange={handleSyncMetaChange}
           onEditorReady={handleEditorReady}
+          allowStudentDraw={allowStudentDraw}
+          onAllowStudentDrawChange={setAllowStudentDraw}
           boardResetCount={boardResetCount}
           lastMaterialNotice={lastQueuedFileName}
         />

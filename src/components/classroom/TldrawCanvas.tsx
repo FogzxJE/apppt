@@ -33,13 +33,10 @@ const TLDRAW_COMPONENTS: TLComponents = {
   PageMenu: null,
 };
 
-const TLDRAW_OPTIONS = {
-  maxPages: 1,
-} as const;
-
 export interface WhiteboardSyncMeta {
   syncStatus: SyncConnectionStatus;
   syncError?: string | null;
+  allowStudentDraw: boolean;
   remotePeers: PeerSummary[];
   teacherSpotlightActive: boolean;
 }
@@ -52,6 +49,7 @@ interface TldrawCanvasProps {
   onFollowTeacherChange: (next: boolean) => void;
   onSyncMetaChange?: (meta: WhiteboardSyncMeta) => void;
   onEditorReady?: (editor: Editor | null) => void;
+  allowStudentDraw: boolean;
 }
 
 export function TldrawCanvas({
@@ -62,6 +60,7 @@ export function TldrawCanvas({
   onFollowTeacherChange,
   onSyncMetaChange,
   onEditorReady,
+  allowStudentDraw,
 }: TldrawCanvasProps) {
   const [editor, setEditor] = useState<Editor | null>(null);
 
@@ -100,7 +99,7 @@ export function TldrawCanvas({
     setUserPreferences,
   });
 
-  const { syncStatus, syncError, remotePeers, teacherSpotlightActive } =
+  const { syncStatus, syncError, remotePeers, teacherSpotlightActive, remoteAllowStudentDraw } =
     useSupabaseWhiteboardSync({
       roomId,
       participant,
@@ -109,7 +108,20 @@ export function TldrawCanvas({
       editor,
       followTeacher,
       onFollowTeacherChange,
+      allowStudentDraw,
     });
+
+  const studentDrawAllowed = participant.role === "teacher" ? allowStudentDraw : remoteAllowStudentDraw;
+
+  useEffect(() => {
+    if (!editor || participant.role !== "student") return;
+    editor.updateInstanceState({ isReadonly: !studentDrawAllowed });
+  }, [editor, participant.role, studentDrawAllowed]);
+
+  const components = useMemo<TLComponents>(() => ({
+    ...TLDRAW_COMPONENTS,
+    Toolbar: participant.role === "student" && !studentDrawAllowed ? null : undefined,
+  }), [participant.role, studentDrawAllowed]);
 
   useEffect(() => {
     $collabStatus.set(
@@ -121,10 +133,11 @@ export function TldrawCanvas({
     onSyncMetaChange?.({
       syncStatus,
       syncError,
+      allowStudentDraw: studentDrawAllowed,
       remotePeers,
       teacherSpotlightActive,
     });
-  }, [onSyncMetaChange, remotePeers, syncError, syncStatus, teacherSpotlightActive]);
+  }, [onSyncMetaChange, remotePeers, studentDrawAllowed, syncError, syncStatus, teacherSpotlightActive]);
 
   const handleMount = useCallback(
     (mountedEditor: Editor) => {
@@ -148,8 +161,7 @@ export function TldrawCanvas({
         store={store}
         user={tlUser}
         onMount={handleMount}
-        components={TLDRAW_COMPONENTS}
-        options={TLDRAW_OPTIONS}
+        components={components}
       />
     </div>
   );

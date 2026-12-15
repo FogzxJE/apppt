@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Check,
   Copy,
@@ -12,7 +12,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import type { Editor } from "tldraw";
+import type { Editor, TLPageId } from "tldraw";
 import type { WhiteboardSyncMeta } from "@/components/classroom/TldrawCanvas";
 import type { IntegrationStatus, ParticipantIdentity } from "@/types/classroom";
 
@@ -47,6 +47,8 @@ interface WhiteboardStageProps {
   onEditorReady?: (editor: Editor | null) => void;
   boardResetCount: number;
   lastMaterialNotice?: string | null;
+  allowStudentDraw: boolean;
+  onAllowStudentDrawChange: (next: boolean) => void;
 }
 
 export function WhiteboardStage({
@@ -57,18 +59,51 @@ export function WhiteboardStage({
   onFollowTeacherChange,
   onSyncMetaChange,
   onEditorReady,
+  allowStudentDraw,
+  onAllowStudentDrawChange,
   boardResetCount,
   lastMaterialNotice,
 }: WhiteboardStageProps) {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [pages, setPages] = useState<Array<{ id: TLPageId; name: string }>>([]);
+  const [currentPageId, setCurrentPageId] = useState<TLPageId | null>(null);
   const [syncMeta, setSyncMeta] = useState<WhiteboardSyncMeta>({
     syncStatus: integrationStatus.supabaseConfigured ? "connecting" : "preview",
     syncError: null,
+    allowStudentDraw: false,
     remotePeers: [],
     teacherSpotlightActive: false,
   });
 
   const isTeacher = participant.role === "teacher";
+
+  const handleEditorReady = useCallback((nextEditor: Editor | null) => {
+    setEditor(nextEditor);
+    onEditorReady?.(nextEditor);
+  }, [onEditorReady]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const refreshPages = () => {
+      setPages(editor.getPages().map((page) => ({ id: page.id, name: page.name })));
+      setCurrentPageId(editor.getCurrentPageId());
+    };
+    refreshPages();
+    editor.on("update", refreshPages);
+    return () => {
+      editor.off("update", refreshPages);
+    };
+  }, [editor]);
+
+  function navigatePage(nextIndex: number) {
+    if (!editor || nextIndex < 0 || nextIndex >= pages.length) return;
+    editor.setCurrentPage(pages[nextIndex].id);
+    editor.zoomToFit({ animation: { duration: 150 } });
+    setCurrentPageId(pages[nextIndex].id);
+  }
+
+  const currentPageIndex = Math.max(0, pages.findIndex((page) => page.id === currentPageId));
 
   const handleSyncMeta = useCallback(
     (meta: WhiteboardSyncMeta) => {
@@ -185,8 +220,8 @@ export function WhiteboardStage({
             <span className="truncate">{statusPill.label}</span>
           </span>
 
-          {/* Spotlight / Follow Teacher Toggle */}
-          <button
+          {/* Teacher-only controls */}
+          {isTeacher && <button
             type="button"
             onClick={() => onFollowTeacherChange(!followTeacher)}
             aria-pressed={followTeacher}
@@ -206,7 +241,20 @@ export function WhiteboardStage({
                 ? "Following Teacher"
                 : "Follow Teacher"}
             </span>
-          </button>
+          </button>}
+
+          {isTeacher && <button
+            type="button"
+            onClick={() => onAllowStudentDrawChange(!allowStudentDraw)}
+            aria-pressed={allowStudentDraw}
+            className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              allowStudentDraw
+                ? "bg-emerald-100 border-emerald-300 text-emerald-950"
+                : "bg-rose-50 border-rose-200 text-rose-800"
+            }`}
+          >
+            {allowStudentDraw ? "Allow Student Draw: ON" : "Allow Student Draw: OFF"}
+          </button>}
 
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold ${
@@ -235,7 +283,8 @@ export function WhiteboardStage({
       >
         {(boardResetCount > 0 ||
           lastMaterialNotice ||
-          (!isTeacher && followTeacher)) && (
+          (!isTeacher && followTeacher) ||
+          (!isTeacher && !syncMeta.allowStudentDraw)) && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[350] flex flex-wrap items-center justify-center gap-1.5 pointer-events-none">
             {!isTeacher && followTeacher && (
               <div className="px-3 py-1 rounded-full bg-amber-100/95 border border-amber-300 text-amber-950 text-xs font-bold shadow-xs">
@@ -254,17 +303,34 @@ export function WhiteboardStage({
                 Selected worksheet: {lastMaterialNotice}
               </div>
             )}
+            {!isTeacher && !syncMeta.allowStudentDraw && (
+              <div className="px-3 py-1 rounded-full bg-slate-800/90 text-white text-xs font-semibold shadow-xs">
+                View Only (Teacher Locked Drawing)
+              </div>
+            )}
           </div>
         )}
 
-        <TldrawCanvas
+          {isTeacher && pages.length > 0 && (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[400] flex items-center gap-2 rounded-2xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur-sm">
+              <button type="button" onClick={() => navigatePage(currentPageIndex - 1)} disabled={currentPageIndex <= 0} className="h-8 w-8 rounded-lg border border-slate-200 font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Previous slide">◀</button>
+              <span className="px-1 text-xs font-bold text-slate-700">Trang {currentPageIndex + 1} / {pages.length}</span>
+              <button type="button" onClick={() => navigatePage(currentPageIndex + 1)} disabled={currentPageIndex >= pages.length - 1} className="h-8 w-8 rounded-lg border border-slate-200 font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next slide">▶</button>
+              <select value={currentPageId ?? ""} onChange={(event) => navigatePage(pages.findIndex((page) => page.id === event.target.value))} className="h-8 max-w-32 rounded-lg border border-slate-200 bg-white px-1.5 text-xs font-semibold text-slate-700" aria-label="Select slide">
+                {pages.map((page, index) => <option key={page.id} value={page.id}>Trang {index + 1}</option>)}
+              </select>
+            </div>
+          )}
+
+          <TldrawCanvas
           roomId={roomId}
           participant={participant}
           supabaseConfigured={integrationStatus.supabaseConfigured}
           followTeacher={followTeacher}
           onFollowTeacherChange={onFollowTeacherChange}
           onSyncMetaChange={handleSyncMeta}
-          onEditorReady={onEditorReady}
+            onEditorReady={handleEditorReady}
+          allowStudentDraw={allowStudentDraw}
         />
       </div>
     </div>

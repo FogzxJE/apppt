@@ -9,6 +9,7 @@ import {
   react,
   type Editor,
   type TLInstancePresence,
+  type TLPageId,
   type TLRecord,
   type TLStore,
 } from "tldraw";
@@ -56,12 +57,23 @@ interface SpotlightStatePayload {
   active: boolean;
 }
 
+interface TeacherViewPayload {
+  senderId: string;
+  role: UserRole;
+  pageId: TLPageId;
+  camera: { x: number; y: number; z: number };
+  allowStudentDraw: boolean;
+}
+
 interface PresenceTrackState {
   id: string;
   name: string;
   role: UserRole;
   color: string;
   spotlightActive: boolean;
+  pageId?: TLPageId;
+  camera?: { x: number; y: number; z: number };
+  allowStudentDraw?: boolean;
 }
 
 interface UseSupabaseWhiteboardSyncOptions {
@@ -72,6 +84,7 @@ interface UseSupabaseWhiteboardSyncOptions {
   editor: Editor | null;
   followTeacher: boolean;
   onFollowTeacherChange: (next: boolean) => void;
+  allowStudentDraw: boolean;
 }
 
 export function getParticipantColor(role: UserRole): string {
@@ -96,12 +109,14 @@ export function useSupabaseWhiteboardSync({
   editor,
   followTeacher,
   onFollowTeacherChange,
+  allowStudentDraw,
 }: UseSupabaseWhiteboardSyncOptions) {
   const [syncStatus, setSyncStatus] = useState<SyncConnectionStatus>(() =>
     supabaseConfigured ? "connecting" : "preview"
   );
   const [syncError, setSyncError] = useState<string | null>(null);
   const [remotePeers, setRemotePeers] = useState<PeerSummary[]>([]);
+  const [remoteAllowStudentDraw, setRemoteAllowStudentDraw] = useState(false);
 
   const channelRef = useRef<RealtimeChannel | null>(null);
   const isSubscribedRef = useRef<boolean>(false);
@@ -207,6 +222,28 @@ export function useSupabaseWhiteboardSync({
 
     let lastPresenceSentAt = 0;
     let presenceTimer: ReturnType<typeof setTimeout> | null = null;
+    let teacherViewTimer: ReturnType<typeof setInterval> | null = null;
+
+    function getTeacherView(): TeacherViewPayload {
+      const camera = activeEditor.getCamera();
+      return {
+        senderId: participant.id,
+        role: participant.role,
+        pageId: activeEditor.getCurrentPageId(),
+        camera: { x: camera.x, y: camera.y, z: camera.z },
+        allowStudentDraw,
+      };
+    }
+
+    function applyTeacherView(data: TeacherViewPayload) {
+      if (participant.role !== "student" || data.role !== "teacher") return;
+      const pageId = data.pageId as TLPageId;
+      if (store.has(pageId) && activeEditor.getCurrentPageId() !== pageId) {
+        activeEditor.setCurrentPage(pageId);
+      }
+      activeEditor.setCamera(data.camera, { immediate: true });
+      setRemoteAllowStudentDraw(data.allowStudentDraw);
+    }
 
     function sendLatestPresence() {
       presenceTimer = null;
@@ -224,6 +261,21 @@ export function useSupabaseWhiteboardSync({
           presence,
         } satisfies CursorPresencePayload,
       });
+
+      if (participant.role === "teacher") {
+        const teacherView = getTeacherView();
+        void channel.track({
+          id: participant.id,
+          name: participant.name,
+          role: participant.role,
+          color: participantColor,
+          spotlightActive: followTeacherRef.current,
+          pageId: teacherView.pageId,
+          camera: teacherView.camera,
+          allowStudentDraw,
+        } satisfies PresenceTrackState);
+        void channel.send({ type: "broadcast", event: "teacher_view", payload: teacherView });
+      }
     }
 
     const stopPresenceReactor = react("broadcast local tldraw presence", () => {
@@ -246,6 +298,13 @@ export function useSupabaseWhiteboardSync({
           PRESENCE_THROTTLE_MS - elapsed
         );
       }
+    });
+
+    channel.on("broadcast", { event: "teacher_view" }, ({ payload }) => {
+      if (isDisposed) return;
+      const data = payload as TeacherViewPayload | undefined;
+      if (!data || data.senderId === participant.id) return;
+      applyTeacherView(data);
     });
 
     // 3. Incoming Realtime Broadcast Handlers
@@ -289,17 +348,6 @@ export function useSupabaseWhiteboardSync({
         store.put([normalizedPresence]);
       });
 
-      // If student is in Follow Teacher mode and teacher presence just arrived, lock on
-      if (
-        participant.role === "student" &&
-        followTeacherRef.current &&
-        data.role === "teacher"
-      ) {
-        const teacherUserId = data.senderId;
-        if (activeEditor.getInstanceState().followingUserId !== teacherUserId) {
-          activeEditor.startFollowingUser(teacherUserId);
-        }
-      }
     });
 
     channel.on("broadcast", { event: "sync_request" }, ({ payload }) => {
@@ -366,6 +414,15 @@ export function useSupabaseWhiteboardSync({
           color: latest.color || getParticipantColor(latest.role),
           spotlightActive: Boolean(latest.spotlightActive),
         });
+        if (participant.role === "student" && latest.role === "teacher" && latest.pageId && latest.camera) {
+          applyTeacherView({
+            senderId: latest.id || key,
+            role: "teacher",
+            pageId: latest.pageId,
+            camera: latest.camera,
+            allowStudentDraw: Boolean(latest.allowStudentDraw),
+          });
+        }
       }
 
       setRemotePeers(peers);
@@ -406,6 +463,11 @@ export function useSupabaseWhiteboardSync({
           color: participantColor,
           spotlightActive:
             participant.role === "teacher" ? followTeacherRef.current : false,
+          ...(participant.role === "teacher" ? {
+            pageId: activeEditor.getCurrentPageId(),
+            camera: activeEditor.getCamera(),
+            allowStudentDraw,
+          } : {}),
         } satisfies PresenceTrackState);
 
         void channel.send({
@@ -415,6 +477,23 @@ export function useSupabaseWhiteboardSync({
         });
 
         sendLatestPresence();
+        if (participant.role === "teacher") {
+          teacherViewTimer = setInterval(() => {
+            if (!isSubscribedRef.current || isDisposed) return;
+            const teacherView = getTeacherView();
+            void channel.send({ type: "broadcast", event: "teacher_view", payload: teacherView });
+            void channel.track({
+              id: participant.id,
+              name: participant.name,
+              role: participant.role,
+              color: participantColor,
+              spotlightActive: followTeacherRef.current,
+              pageId: teacherView.pageId,
+              camera: teacherView.camera,
+              allowStudentDraw,
+            } satisfies PresenceTrackState);
+          }, 60);
+        }
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         isSubscribedRef.current = false;
         setSyncStatus("error");
@@ -432,6 +511,7 @@ export function useSupabaseWhiteboardSync({
       channelRef.current = null;
       if (diffFlushTimer !== null) clearTimeout(diffFlushTimer);
       if (presenceTimer !== null) clearTimeout(presenceTimer);
+      if (teacherViewTimer !== null) clearInterval(teacherViewTimer);
       unsubscribeStore();
       stopPresenceReactor();
       void channel.untrack();
@@ -446,6 +526,7 @@ export function useSupabaseWhiteboardSync({
     roomId,
     store,
     supabaseConfigured,
+    allowStudentDraw,
   ]);
 
   // Keep Teacher's Spotlight state synced in Presence & Broadcast
@@ -479,57 +560,11 @@ export function useSupabaseWhiteboardSync({
     participantColor,
   ]);
 
-  // Student Viewport Follow Teacher synchronization
-  useEffect(() => {
-    if (!editor || participant.role !== "student") return;
-
-    const handleStopFollowing = () => {
-      if (followTeacherRef.current) {
-        onFollowTeacherChangeRef.current(false);
-      }
-    };
-
-    editor.on("stop-following", handleStopFollowing);
-    return () => {
-      editor.off("stop-following", handleStopFollowing);
-    };
-  }, [editor, participant.role]);
-
-  useEffect(() => {
-    if (!editor || participant.role !== "student") return;
-
-    if (!followTeacher) {
-      if (editor.getInstanceState().followingUserId) {
-        editor.stopFollowingUser();
-      }
-      return;
-    }
-
-    // Locate connected teacher user ID from presence peers or existing store collaborators
-    const teacherPeer = remotePeers.find((p) => p.role === "teacher");
-    let targetTeacherId: string | null = teacherPeer
-      ? teacherPeer.id
-      : null;
-
-    if (!targetTeacherId) {
-      const collaborators = editor.getCollaborators();
-      if (collaborators.length === 1) {
-        targetTeacherId = collaborators[0].userId;
-      }
-    }
-
-    if (
-      targetTeacherId &&
-      editor.getInstanceState().followingUserId !== targetTeacherId
-    ) {
-      editor.startFollowingUser(targetTeacherId);
-    }
-  }, [editor, followTeacher, participant.role, remotePeers]);
-
   return {
     syncStatus,
     syncError,
     remotePeers,
+    remoteAllowStudentDraw,
     teacherSpotlightActive: remotePeers.some(
       (p) => p.role === "teacher" && p.spotlightActive
     ),
