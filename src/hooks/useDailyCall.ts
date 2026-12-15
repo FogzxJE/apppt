@@ -120,14 +120,16 @@ export function useDailyCall({ roomId, participant, configured, enabled }: UseDa
         localStreamRef.current = stream; cameraTrackRef.current = stream.getVideoTracks()[0] ?? null;
         setLocalVideoTrack(cameraTrackRef.current); setLocalAudioTrack(stream.getAudioTracks()[0] ?? null); setLocalPreview(stream); setStatus(client ? "waiting" : "local");
         if (!client) return;
-        const channel = client.channel(`webrtc-${roomId}`, { config: { private: false, broadcast: { self: false } } }); channelRef.current = channel;
+        const channel = client.channel(`classroom-webrtc:${roomId}`, { config: { private: false, broadcast: { self: false } } }); channelRef.current = channel;
         channel
-          .on("broadcast", { event: "peer-ready" }, ({ payload }: { payload: SignalPayload }) => {
+          .on("broadcast", { event: "peer-ready" }, (msg) => {
+            const payload = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SignalPayload;
             if (payload.from === participant.id || payload.role !== "student") return;
             const peer: WebRTCPeerParticipant = { id: payload.from, name: payload.name ?? "Student", role: "student", local: false, videoTrack: null, audioTrack: null, micMuted: false, cameraOff: false, screenSharing: false };
             remotePeerRef.current = peer; setRemotePeer((current) => current ? { ...current, name: peer.name, role: peer.role } : peer); setStatus("waiting"); void makeOffer();
           })
-          .on("broadcast", { event: "webrtc-offer" }, async ({ payload }: { payload: SignalPayload }) => {
+          .on("broadcast", { event: "webrtc-offer" }, async (msg) => {
+            const payload = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SignalPayload;
             if (participant.role !== "student" || payload.to !== participant.id || !payload.description) return;
             const peer: WebRTCPeerParticipant = { id: payload.from, name: payload.name ?? "Teacher", role: "teacher", local: false, videoTrack: null, audioTrack: null, micMuted: false, cameraOff: false, screenSharing: false };
             remotePeerRef.current = peer; setRemotePeer((current) => current ? { ...current, name: peer.name, role: peer.role } : peer);
@@ -135,26 +137,30 @@ export function useDailyCall({ roomId, participant, configured, enabled }: UseDa
             await connection.setRemoteDescription(payload.description); await flushIce(connection);
             const answer = await connection.createAnswer(); await connection.setLocalDescription(answer); await sendSignal("webrtc-answer", { to: payload.from, description: answer });
           })
-          .on("broadcast", { event: "webrtc-answer" }, async ({ payload }: { payload: SignalPayload }) => {
+          .on("broadcast", { event: "webrtc-answer" }, async (msg) => {
+            const payload = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SignalPayload;
             if (participant.role !== "teacher" || payload.to !== participant.id || !payload.description) return;
             const connection = peerConnectionRef.current; if (connection) { await connection.setRemoteDescription(payload.description); await flushIce(connection); }
           })
-          .on("broadcast", { event: "ice" }, async ({ payload }: { payload: SignalPayload }) => {
+          .on("broadcast", { event: "ice" }, async (msg) => {
+            const payload = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SignalPayload;
             if (payload.to !== participant.id || !payload.candidate) return;
             const connection = peerConnectionRef.current; if (!connection?.remoteDescription) pendingIceRef.current.push(payload.candidate); else await connection.addIceCandidate(payload.candidate);
           })
-          .on("broadcast", { event: "media_state" }, ({ payload }: { payload: SignalPayload }) => {
+          .on("broadcast", { event: "media_state" }, (msg) => {
+            const payload = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SignalPayload;
             if (payload.to && payload.to !== participant.id) return;
             setRemotePeer((current) => current ? { ...current, micMuted: payload.micMuted ?? current.micMuted, cameraOff: payload.cameraOff ?? current.cameraOff, screenSharing: payload.screenSharing ?? current.screenSharing } : current);
           })
-          .on("broadcast", { event: "leave" }, ({ payload }: { payload: SignalPayload }) => {
+          .on("broadcast", { event: "leave" }, (msg) => {
+            const payload = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as SignalPayload;
             if (payload.from !== remotePeerRef.current?.id) return;
             peerConnectionRef.current?.close(); peerConnectionRef.current = null; pendingIceRef.current = []; remotePeerRef.current = null; setRemotePeer(null); setStatus("waiting");
           });
         await channel.subscribe(async (subscriptionStatus, subscribeError) => {
           if (subscriptionStatus === "CHANNEL_ERROR" || subscriptionStatus === "TIMED_OUT") {
             const errorText = subscribeError instanceof Error ? subscribeError.message : String(subscribeError ?? "No error details were provided.");
-            console.error(`[Supabase Realtime] webrtc-${roomId} ${subscriptionStatus}: ${errorText}`, subscribeError);
+            console.error(`[Supabase Realtime] classroom-webrtc:${roomId} ${subscriptionStatus}: ${errorText}`, subscribeError);
             if (!cancelled) scheduleRealtimeError(`Supabase Realtime ${subscriptionStatus}: ${errorText}`);
           }
           if (subscriptionStatus === "SUBSCRIBED") {
