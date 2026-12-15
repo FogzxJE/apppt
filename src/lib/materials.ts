@@ -117,25 +117,31 @@ export async function placeMaterialOnBoard(editor: Editor, file: File, options: 
   }
 
   const existingPages = editor.getPages();
-  const basePage = existingPages[0];
+  const targetPageIds = pages.map((_, index) => PageRecordType.createId(`slide-${index}`));
+  if (targetPageIds[0] && !existingPages.some((page) => page.id === targetPageIds[0])) {
+    editor.createPage({ id: targetPageIds[0], name: "Trang 1" });
+  }
+  for (const existingPage of existingPages) {
+    const shapeIds = Array.from(editor.getPageShapeIds(existingPage));
+    if (shapeIds.length) editor.deleteShapes(shapeIds);
+    if (!targetPageIds.includes(existingPage.id)) editor.deletePage(existingPage);
+  }
 
   pages.forEach((page, index) => {
     const width = page.width;
     const height = page.height;
-    const assetId: TLAssetId = AssetRecordType.createId();
-    const pageId = index === 0 && basePage
-      ? basePage.id
-      : PageRecordType.createId(`material-${crypto.randomUUID()}`);
-    if (index === 0 && basePage) {
-      editor.updatePage({ id: basePage.id, name: "Page 1" });
+    const assetId: TLAssetId = AssetRecordType.createId(`slide-${index}`);
+    const pageId = targetPageIds[index];
+    if (editor.getPages().some((existingPage) => existingPage.id === pageId)) {
+      editor.updatePage({ id: pageId, name: `Trang ${index + 1}` });
     } else {
-      editor.createPage({ id: pageId, name: `Page ${index + 1}` });
+      editor.createPage({ id: pageId, name: `Trang ${index + 1}` });
     }
     editor.setCurrentPage(pageId);
     editor.createAssets([{ id: assetId, typeName: "asset", type: "image", props: { name: page.name, src: urls[index], w: width, h: height, mimeType: page.mimeType, isAnimated: false }, meta: {} }]);
-    editor.createShape({ type: "image", x: 0, y: 0, isLocked: true, props: { assetId, w: width, h: height } });
+    editor.createShape({ type: "image", parentId: pageId, x: 0, y: 0, isLocked: true, props: { assetId, w: width, h: height } });
   });
-  if (basePage) editor.setCurrentPage(basePage);
+  if (targetPageIds[0]) editor.setCurrentPage(targetPageIds[0]);
   options.onProgress?.({ stage: "placing", current: pages.length, total: pages.length, label: "Placing worksheet on the board..." });
   editor.zoomToFit({ animation: { duration: 500 } });
   return pages.map((page, index) => ({

@@ -38,6 +38,7 @@ const CHUNK_DELAY_MS = 30;
 interface StoreDiffPayload {
   senderId: string;
   currentPageId: TLPageId;
+  slideIndex?: number;
   upserts: TLRecord[];
   removed: TLRecord["id"][];
 }
@@ -153,6 +154,10 @@ function sortForApplication(records: TLRecord[]): TLRecord[] {
   return [...records].sort((left, right) => (rank[left.typeName] ?? 3) - (rank[right.typeName] ?? 3));
 }
 
+function createSlidePageId(index: number): TLPageId {
+  return PageRecordType.createId(`slide-${index}`);
+}
+
 export function useSupabaseWhiteboardSync({
   roomId,
   participant,
@@ -203,6 +208,8 @@ export function useSupabaseWhiteboardSync({
   const slidesRef = useRef<ClassroomBoardState["slides"]>([]);
   const currentSlideIndexRef = useRef(0);
   const pendingBoardStateRef = useRef<ClassroomBoardState | null>(null);
+  const lastAppliedSlidesSignatureRef = useRef<string | null>(null);
+  const boardStateRequestSentRef = useRef(false);
   const pendingPatchesRef = useRef<StoreDiffPayload[]>([]);
   const boardStateApplierRef = useRef<((state: ClassroomBoardState) => void) | null>(null);
   const boardPatchSenderRef = useRef<((entry: unknown) => void) | null>(null);
@@ -352,6 +359,7 @@ export function useSupabaseWhiteboardSync({
 
     function applyClassroomBoardState(state: ClassroomBoardState) {
       boardRevisionRef.current = state.revision;
+      if (state.slides.length > 0 || state.revision > 0) boardStateRequestSentRef.current = true;
       slidesRef.current = state.slides;
       currentSlideIndexRef.current = state.currentSlideIndex;
       setRemoteBoardState(state);
@@ -363,52 +371,69 @@ export function useSupabaseWhiteboardSync({
         return;
       }
 
+      const slidesSignature = JSON.stringify(state.slides.map((slide) => slide.url));
+      const slidesChanged = slidesSignature !== lastAppliedSlidesSignatureRef.current;
       isApplyingRemoteRef.current = true;
       try {
         mountedEditor.run(() => {
-          const pages = mountedEditor.getPages();
-          const firstPage = pages[0];
-          if (!firstPage) return;
-          for (const page of pages) {
-            const shapeIds = Array.from(mountedEditor.getPageShapeIds(page));
-            if (shapeIds.length) mountedEditor.deleteShapes(shapeIds);
-            if (page.id !== firstPage.id) mountedEditor.deletePage(page);
-          }
-          if (!state.slides.length) {
-            mountedEditor.updatePage({ id: firstPage.id, name: "Page 1" });
-            mountedEditor.setCurrentPage(firstPage);
-          } else {
-            state.slides.forEach((slide, index) => {
-              const pageId = index === 0
-                ? firstPage.id
-                : PageRecordType.createId(`remote-slide-${state.revision}-${index}`);
-              if (index === 0) mountedEditor.updatePage({ id: pageId, name: `Page ${index + 1}` });
-              else mountedEditor.createPage({ id: pageId, name: `Page ${index + 1}` });
-              mountedEditor.setCurrentPage(pageId);
-              const assetId = AssetRecordType.createId();
-              mountedEditor.createAssets([{
-                id: assetId,
-                typeName: "asset",
-                type: "image",
-                props: {
-                  name: `Slide ${index + 1}`,
-                  src: slide.url,
-                  w: slide.width,
-                  h: slide.height,
-                  mimeType: "image/png",
-                  isAnimated: false,
-                },
-                meta: {},
-              }]);
-              mountedEditor.createShape({
-                type: "image",
-                x: 0,
-                y: 0,
-                isLocked: true,
-                props: { assetId, w: slide.width, h: slide.height },
+          if (slidesChanged) {
+            const targetPages = state.slides.map((_, index) => createSlidePageId(index));
+            const existingPages = mountedEditor.getPages();
+            if (targetPages[0] && !existingPages.some((page) => page.id === targetPages[0])) {
+              mountedEditor.createPage({ id: targetPages[0], name: "Trang 1" });
+            }
+            for (const page of existingPages) {
+              const shapeIds = Array.from(mountedEditor.getPageShapeIds(page));
+              if (shapeIds.length) mountedEditor.deleteShapes(shapeIds);
+              if (!targetPages.includes(page.id)) mountedEditor.deletePage(page);
+            }
+
+            if (!state.slides.length) {
+              const blankPage = mountedEditor.getPages()[0];
+              if (blankPage) {
+                mountedEditor.updatePage({ id: blankPage.id, name: "Page 1" });
+                mountedEditor.setCurrentPage(blankPage);
+              }
+            } else {
+              const oldAssets = mountedEditor.store.allRecords()
+                .filter((record) => record.typeName === "asset")
+                .map((record) => record.id);
+              if (oldAssets.length) mountedEditor.store.remove(oldAssets);
+
+              state.slides.forEach((slide, index) => {
+                const pageId = createSlidePageId(index);
+                if (mountedEditor.getPages().some((page) => page.id === pageId)) {
+                  mountedEditor.updatePage({ id: pageId, name: `Trang ${index + 1}` });
+                } else {
+                  mountedEditor.createPage({ id: pageId, name: `Trang ${index + 1}` });
+                }
+                const assetId = AssetRecordType.createId(`slide-${index}`);
+                mountedEditor.createAssets([{
+                  id: assetId,
+                  typeName: "asset",
+                  type: "image",
+                  props: { name: `Slide ${index + 1}`, src: slide.url, w: slide.width, h: slide.height, mimeType: "image/png", isAnimated: false },
+                  meta: {},
+                }]);
+                mountedEditor.createShape({
+                  id: `shape:slide-${index}` as never,
+                  type: "image",
+                  parentId: pageId,
+                  x: 0,
+                  y: 0,
+                  isLocked: true,
+                  props: { assetId, w: slide.width, h: slide.height },
+                });
               });
-              if (index === Math.min(state.currentSlideIndex, state.slides.length - 1)) mountedEditor.setCurrentPage(pageId);
-            });
+            }
+            lastAppliedSlidesSignatureRef.current = slidesSignature;
+          }
+
+          const targetPageId = state.slides.length
+            ? createSlidePageId(Math.min(state.currentSlideIndex, state.slides.length - 1))
+            : mountedEditor.getPages()[0]?.id;
+          if (targetPageId && mountedEditor.getPages().some((page) => page.id === targetPageId)) {
+            mountedEditor.setCurrentPage(targetPageId);
           }
           mountedEditor.updateInstanceState({ isReadonly: !state.allowStudentDraw });
           mountedEditor.zoomToFit();
@@ -488,20 +513,21 @@ export function useSupabaseWhiteboardSync({
 
       const upserts = Array.from(pendingUpserts.values());
       const removed = Array.from(pendingRemoves.values());
+      const classroomState = getClassroomBoardState();
       pendingUpserts.clear();
       pendingRemoves.clear();
 
       const interactiveRecords = upserts.filter((record) => {
         if (record.typeName !== "shape") return false;
-        return (record as unknown as { type?: string }).type !== "image";
+        const shape = record as unknown as { type?: string; isLocked?: boolean };
+        return shape.type !== "image" && !shape.isLocked;
       });
       if (interactiveRecords.length || removed.length) {
-        const classroomState = getClassroomBoardState();
         void sendRoomMessage({
           type: "board-patch",
           added: interactiveRecords,
           updated: [],
-          removed: removed.map(String),
+          removed: removed.map(String).filter((id) => !id.startsWith("shape:slide-")),
           currentPageId: getBoardState().pageId,
           slideIndex: classroomState.currentSlideIndex,
         });
@@ -510,8 +536,9 @@ export function useSupabaseWhiteboardSync({
       void sendSyncPayload("board-patch", {
         senderId: participant.id,
         currentPageId: getBoardState().pageId,
-        upserts,
-        removed,
+        upserts: interactiveRecords,
+        removed: removed.filter((id) => !String(id).startsWith("shape:slide-")),
+        slideIndex: classroomState.currentSlideIndex,
       });
     }
 
@@ -523,15 +550,19 @@ export function useSupabaseWhiteboardSync({
     boardPatchSenderRef.current = (rawEntry) => {
       if (isDisposed || isApplyingRemoteRef.current) return;
       const entry = rawEntry as { changes: { added: Record<string, TLRecord>; updated: Record<string, [TLRecord | undefined, TLRecord]>; removed: Record<string, TLRecord> } };
+      if ((rawEntry as { source?: string }).source && (rawEntry as { source?: string }).source !== "user") return;
       for (const record of Object.values(entry.changes.added)) {
+        if (record.typeName === "shape" && ((record as unknown as { type?: string; isLocked?: boolean }).type === "image" || (record as unknown as { isLocked?: boolean }).isLocked)) continue;
         pendingRemoves.delete(record.id);
         pendingUpserts.set(record.id, record);
       }
       for (const [, toRecord] of Object.values(entry.changes.updated)) {
+        if (toRecord.typeName === "shape" && ((toRecord as unknown as { type?: string; isLocked?: boolean }).type === "image" || (toRecord as unknown as { isLocked?: boolean }).isLocked)) continue;
         pendingRemoves.delete(toRecord.id);
         pendingUpserts.set(toRecord.id, toRecord);
       }
       for (const removedId of Object.keys(entry.changes.removed) as TLRecord["id"][]) {
+        if (String(removedId).startsWith("shape:slide-")) continue;
         pendingUpserts.delete(removedId);
         pendingRemoves.add(removedId);
       }
@@ -572,17 +603,27 @@ export function useSupabaseWhiteboardSync({
         return;
       }
       const pageId = data.pageId as TLPageId;
-      if (store.has(pageId) && editorRef.current.getCurrentPageId() !== pageId) {
-        editorRef.current.setCurrentPage(pageId);
+      isApplyingRemoteRef.current = true;
+      try {
+        if (store.has(pageId) && editorRef.current.getCurrentPageId() !== pageId) {
+          editorRef.current.setCurrentPage(pageId);
+        }
+        editorRef.current.setCamera(data.camera, { immediate: true });
+      } finally {
+        isApplyingRemoteRef.current = false;
       }
-      editorRef.current.setCamera(data.camera, { immediate: true });
       setRemoteAllowStudentDraw(data.allowStudentDraw);
     }
 
     function applyCurrentPage(pageId: TLPageId) {
       if (!editorRef.current) return;
-      if (editorRef.current.getPages().some((page) => page.id === pageId) && editorRef.current.getCurrentPageId() !== pageId) {
-        editorRef.current.setCurrentPage(pageId);
+      isApplyingRemoteRef.current = true;
+      try {
+        if (editorRef.current.getPages().some((page) => page.id === pageId) && editorRef.current.getCurrentPageId() !== pageId) {
+          editorRef.current.setCurrentPage(pageId);
+        }
+      } finally {
+        isApplyingRemoteRef.current = false;
       }
     }
 
@@ -596,6 +637,18 @@ export function useSupabaseWhiteboardSync({
       }
     }
 
+    function normalizePatchRecords(records: TLRecord[], slideIndex?: number): TLRecord[] {
+      const targetPageId = slideIndex !== undefined
+        ? createSlidePageId(slideIndex)
+        : editorRef.current?.getCurrentPageId();
+      return records.map((record) => {
+        if (record.typeName !== "shape" || !targetPageId) return record;
+        const shape = record as unknown as { type?: string; isLocked?: boolean; parentId?: TLPageId };
+        if (shape.type === "image" || shape.isLocked) return record;
+        return { ...record, parentId: targetPageId } as TLRecord;
+      });
+    }
+
     function applyStoreDiff(data: StoreDiffPayload) {
       if (roleRef.current === "student" && !editorRef.current) {
         pendingPatchesRef.current.push(data);
@@ -604,7 +657,7 @@ export function useSupabaseWhiteboardSync({
       isApplyingRemoteRef.current = true;
       try {
         store.mergeRemoteChanges(() => {
-          if (data.upserts?.length) putRecordsSafely(data.upserts);
+          if (data.upserts?.length) putRecordsSafely(normalizePatchRecords(data.upserts, data.slideIndex));
           if (data.removed?.length) {
             const existing = data.removed.filter((id) => store.has(id));
             if (existing.length) store.remove(existing);
@@ -632,8 +685,13 @@ export function useSupabaseWhiteboardSync({
       if (roleRef.current === "student") {
         applyCurrentPage(data.currentPageId);
         if (editorRef.current) {
-          editorRef.current.setCamera(data.camera, { immediate: true });
-          editorRef.current.zoomToFit();
+          isApplyingRemoteRef.current = true;
+          try {
+            editorRef.current.setCamera(data.camera, { immediate: true });
+            editorRef.current.zoomToFit();
+          } finally {
+            isApplyingRemoteRef.current = false;
+          }
         }
         else pendingControlRef.current = { pageId: data.currentPageId, camera: data.camera, allowStudentDraw: data.allowStudentDraw };
         setRemoteAllowStudentDraw(data.allowStudentDraw);
@@ -684,6 +742,7 @@ export function useSupabaseWhiteboardSync({
         applyStoreDiff({
           senderId: "room-data-channel",
           currentPageId: (message.currentPageId ?? getBoardState().pageId) as TLPageId,
+          slideIndex: message.slideIndex,
           upserts: [...(message.added as TLRecord[]), ...(message.updated as TLRecord[])],
           removed: message.removed as TLRecord["id"][],
         });
@@ -693,8 +752,14 @@ export function useSupabaseWhiteboardSync({
     if (roomMessageHandlerRef) roomMessageHandlerRef.current = handleRoomMessage;
     if (roomMessageOpenRef) {
       roomMessageOpenRef.current = () => {
-        if (roleRef.current === "student") void sendRoomMessage({ type: "request-board-state" });
-        else void broadcastFullBoardSync();
+        if (roleRef.current === "student") {
+          if (!boardStateRequestSentRef.current) {
+            boardStateRequestSentRef.current = true;
+            void sendRoomMessage({ type: "request-board-state" });
+          }
+        } else {
+          void broadcastFullBoardSync();
+        }
       };
     }
 
@@ -968,7 +1033,10 @@ export function useSupabaseWhiteboardSync({
 
         activeTransport.sendEvent("sync_request", { senderId: participant.id } satisfies SyncRequestPayload);
         if (participant.role === "student") {
-          activeTransport.sendEvent("request-board-sync", { senderId: participant.id } satisfies SyncRequestPayload);
+          if (!boardStateRequestSentRef.current) {
+            boardStateRequestSentRef.current = true;
+            sendRoomMessage({ type: "request-board-state" });
+          }
         }
 
         sendLatestPresence();
