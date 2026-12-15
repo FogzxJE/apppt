@@ -53,6 +53,7 @@ interface SyncSnapshotPayload {
   targetId?: string;
   records: TLRecord[];
   currentPageId: TLPageId;
+  camera: { x: number; y: number; z: number };
   allowStudentDraw: boolean;
 }
 
@@ -99,6 +100,7 @@ interface UseSupabaseWhiteboardSyncOptions {
   followTeacher: boolean;
   onFollowTeacherChange: (next: boolean) => void;
   allowStudentDraw: boolean;
+  broadcastFullBoardSyncRef?: { current: (() => Promise<void>) | null };
 }
 
 export function getParticipantColor(role: UserRole): string {
@@ -129,6 +131,7 @@ export function useSupabaseWhiteboardSync({
   followTeacher,
   onFollowTeacherChange,
   allowStudentDraw,
+  broadcastFullBoardSyncRef,
 }: UseSupabaseWhiteboardSyncOptions) {
   const [syncStatus, setSyncStatus] = useState<SyncConnectionStatus>(() =>
     supabaseConfigured ? "connecting" : "preview"
@@ -144,11 +147,16 @@ export function useSupabaseWhiteboardSync({
   const onFollowTeacherChangeRef = useRef(onFollowTeacherChange);
   const lastTeacherSpotlightRef = useRef<boolean>(false);
   const lastLocalPresenceRef = useRef<TLInstancePresence | null>(null);
+  const roleRef = useRef<UserRole>(participant.role);
+  const allowStudentDrawRef = useRef(allowStudentDraw);
+  const isApplyingRemoteRef = useRef(false);
 
   useEffect(() => {
     followTeacherRef.current = followTeacher;
     onFollowTeacherChangeRef.current = onFollowTeacherChange;
-  }, [followTeacher, onFollowTeacherChange]);
+    roleRef.current = participant.role;
+    allowStudentDrawRef.current = allowStudentDraw;
+  }, [allowStudentDraw, followTeacher, onFollowTeacherChange, participant.role]);
 
   const participantColor = getParticipantColor(participant.role);
 
@@ -182,7 +190,7 @@ export function useSupabaseWhiteboardSync({
       const serialized = JSON.stringify(payload);
       const byteLength = new TextEncoder().encode(serialized).byteLength;
       if (byteLength <= MAX_BROADCAST_BYTES) {
-        await channel.send({ type: "broadcast", event: messageType, payload });
+        await (channelRef.current ?? channel).send({ type: "broadcast", event: messageType, payload });
         return;
       }
 
@@ -190,7 +198,7 @@ export function useSupabaseWhiteboardSync({
       const chunkSize = Math.max(1, Math.floor(serialized.length * MAX_BROADCAST_BYTES / byteLength));
       const chunks = serialized.match(new RegExp(`[\\s\\S]{1,${chunkSize}}`, "g")) ?? [serialized];
       for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
-        await channel.send({
+        await (channelRef.current ?? channel).send({
           type: "broadcast",
           event: "sync-chunk",
           payload: {
@@ -205,6 +213,20 @@ export function useSupabaseWhiteboardSync({
         if (chunkIndex < chunks.length - 1) await new Promise((resolve) => setTimeout(resolve, CHUNK_DELAY_MS));
       }
     }
+
+    async function broadcastFullBoardSync() {
+      if (isDisposed || !isSubscribedRef.current || roleRef.current !== "teacher") return;
+      const camera = activeEditor.getCamera();
+      await sendSyncPayload("sync_snapshot", {
+        senderId: participant.id,
+        records: store.allRecords().filter(isDocumentRecord),
+        currentPageId: activeEditor.getCurrentPageId(),
+        camera: { x: camera.x, y: camera.y, z: camera.z },
+        allowStudentDraw: allowStudentDrawRef.current,
+      });
+    }
+
+    if (broadcastFullBoardSyncRef) broadcastFullBoardSyncRef.current = broadcastFullBoardSync;
 
     // 1. Batched document diff broadcast queue
     const pendingUpserts = new Map<string, TLRecord>();
@@ -236,7 +258,7 @@ export function useSupabaseWhiteboardSync({
 
     const unsubscribeStore = store.listen(
       (entry) => {
-        if (isDisposed) return;
+        if (isDisposed || isApplyingRemoteRef.current) return;
 
         for (const record of Object.values(entry.changes.added)) {
           pendingRemoves.delete(record.id);
@@ -280,12 +302,12 @@ export function useSupabaseWhiteboardSync({
         role: participant.role,
         pageId: activeEditor.getCurrentPageId(),
         camera: { x: camera.x, y: camera.y, z: camera.z },
-        allowStudentDraw,
+        allowStudentDraw: allowStudentDrawRef.current,
       };
     }
 
     function applyTeacherView(data: TeacherViewPayload) {
-      if (participant.role !== "student" || data.role !== "teacher") return;
+      if (roleRef.current !== "student" || data.role !== "teacher") return;
       const pageId = data.pageId as TLPageId;
       if (store.has(pageId) && activeEditor.getCurrentPageId() !== pageId) {
         activeEditor.setCurrentPage(pageId);
@@ -301,22 +323,33 @@ export function useSupabaseWhiteboardSync({
     }
 
     function applyStoreDiff(data: StoreDiffPayload) {
-      store.mergeRemoteChanges(() => {
-        if (data.upserts?.length) store.put(sortForApplication(data.upserts));
-        if (data.removed?.length) {
-          const existing = data.removed.filter((id) => store.has(id));
-          if (existing.length) store.remove(existing);
-        }
-      });
-      if (participant.role === "student") applyCurrentPage(data.currentPageId);
+      isApplyingRemoteRef.current = true;
+      try {
+        store.mergeRemoteChanges(() => {
+          if (data.upserts?.length) store.put(sortForApplication(data.upserts));
+          if (data.removed?.length) {
+            const existing = data.removed.filter((id) => store.has(id));
+            if (existing.length) store.remove(existing);
+          }
+        });
+      } finally {
+        isApplyingRemoteRef.current = false;
+      }
+      if (roleRef.current === "student") applyCurrentPage(data.currentPageId);
     }
 
     function applySnapshot(data: SyncSnapshotPayload) {
       if (data.records?.length) {
-        store.mergeRemoteChanges(() => store.put(sortForApplication(data.records)));
+        isApplyingRemoteRef.current = true;
+        try {
+          store.mergeRemoteChanges(() => store.put(sortForApplication(data.records)));
+        } finally {
+          isApplyingRemoteRef.current = false;
+        }
       }
-      if (participant.role === "student") {
+      if (roleRef.current === "student") {
         applyCurrentPage(data.currentPageId);
+        activeEditor.setCamera(data.camera, { immediate: true });
         setRemoteAllowStudentDraw(data.allowStudentDraw);
       }
     }
@@ -348,7 +381,7 @@ export function useSupabaseWhiteboardSync({
           spotlightActive: followTeacherRef.current,
           pageId: teacherView.pageId,
           camera: teacherView.camera,
-          allowStudentDraw,
+          allowStudentDraw: allowStudentDrawRef.current,
         } satisfies PresenceTrackState);
         void channel.send({ type: "broadcast", event: "teacher_view", payload: teacherView });
       }
@@ -450,7 +483,8 @@ export function useSupabaseWhiteboardSync({
         targetId: data.senderId,
         records: docRecords,
         currentPageId: activeEditor.getCurrentPageId(),
-        allowStudentDraw,
+        camera: (() => { const camera = activeEditor.getCamera(); return { x: camera.x, y: camera.y, z: camera.z }; })(),
+        allowStudentDraw: allowStudentDrawRef.current,
       });
     });
 
@@ -463,7 +497,8 @@ export function useSupabaseWhiteboardSync({
         targetId: data.senderId,
         records: store.allRecords().filter(isDocumentRecord),
         currentPageId: activeEditor.getCurrentPageId(),
-        allowStudentDraw,
+        camera: (() => { const camera = activeEditor.getCamera(); return { x: camera.x, y: camera.y, z: camera.z }; })(),
+        allowStudentDraw: allowStudentDrawRef.current,
       });
     });
 
@@ -562,7 +597,7 @@ export function useSupabaseWhiteboardSync({
           ...(participant.role === "teacher" ? {
             pageId: activeEditor.getCurrentPageId(),
             camera: activeEditor.getCamera(),
-            allowStudentDraw,
+            allowStudentDraw: allowStudentDrawRef.current,
           } : {}),
         } satisfies PresenceTrackState);
 
@@ -593,7 +628,7 @@ export function useSupabaseWhiteboardSync({
               spotlightActive: followTeacherRef.current,
               pageId: teacherView.pageId,
               camera: teacherView.camera,
-              allowStudentDraw,
+              allowStudentDraw: allowStudentDrawRef.current,
             } satisfies PresenceTrackState);
           }, 60);
         }
@@ -615,6 +650,7 @@ export function useSupabaseWhiteboardSync({
       if (diffFlushTimer !== null) clearTimeout(diffFlushTimer);
       if (presenceTimer !== null) clearTimeout(presenceTimer);
       if (teacherViewTimer !== null) clearInterval(teacherViewTimer);
+      if (broadcastFullBoardSyncRef) broadcastFullBoardSyncRef.current = null;
       unsubscribeStore();
       stopPresenceReactor();
       void channel.untrack();
@@ -629,7 +665,7 @@ export function useSupabaseWhiteboardSync({
     roomId,
     store,
     supabaseConfigured,
-    allowStudentDraw,
+    broadcastFullBoardSyncRef,
   ]);
 
   // Keep Teacher's Spotlight state synced in Presence & Broadcast

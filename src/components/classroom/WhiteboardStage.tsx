@@ -50,6 +50,7 @@ interface WhiteboardStageProps {
   allowStudentDraw: boolean;
   onAllowStudentDrawChange: (next: boolean) => void;
   connectedPeerName?: string | null;
+  broadcastFullBoardSyncRef?: { current: (() => Promise<void>) | null };
 }
 
 export function WhiteboardStage({
@@ -65,6 +66,7 @@ export function WhiteboardStage({
   boardResetCount,
   lastMaterialNotice,
   connectedPeerName,
+  broadcastFullBoardSyncRef,
 }: WhiteboardStageProps) {
   const [copiedLink, setCopiedLink] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -314,7 +316,7 @@ export function WhiteboardStage({
         )}
 
           {isTeacher && pages.length > 0 && (
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[400] flex items-center gap-2 rounded-2xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur-sm">
+            <div className="absolute bottom-[76px] left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex items-center gap-2 rounded-2xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur-sm">
               <button type="button" onClick={() => navigatePage(currentPageIndex - 1)} disabled={currentPageIndex <= 0} className="h-8 w-8 rounded-lg border border-slate-200 font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Previous slide">◀</button>
               <span className="px-1 text-xs font-bold text-slate-700">Trang {currentPageIndex + 1} / {pages.length}</span>
               <button type="button" onClick={() => navigatePage(currentPageIndex + 1)} disabled={currentPageIndex >= pages.length - 1} className="h-8 w-8 rounded-lg border border-slate-200 font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next slide">▶</button>
@@ -333,6 +335,7 @@ export function WhiteboardStage({
           onSyncMetaChange={handleSyncMeta}
             onEditorReady={handleEditorReady}
           allowStudentDraw={allowStudentDraw}
+          broadcastFullBoardSyncRef={broadcastFullBoardSyncRef}
         />
       </div>
     </div>

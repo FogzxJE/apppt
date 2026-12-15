@@ -58,6 +58,7 @@ export function ClassroomShell({
   const router = useRouter();
   const isHydrated = useIsHydrated();
   const editorRef = useRef<Editor | null>(null);
+  const broadcastFullBoardSyncRef = useRef<(() => Promise<void>) | null>(null);
 
   const [explicitParticipant, setExplicitParticipant] =
     useState<ParticipantIdentity | null>(() => {
@@ -143,6 +144,7 @@ export function ClassroomShell({
         supabaseConfigured: integrationStatus.supabaseConfigured,
         onProgress: setMaterialProgress,
       });
+      await broadcastFullBoardSyncRef.current?.();
       setMaterialProgress({ stage: "placing", current: 1, total: 1, label: "Placed on the whiteboard" });
     } catch (cause) {
       setMaterialError(cause instanceof Error ? cause.message : "Could not place this material.");
@@ -214,6 +216,7 @@ export function ClassroomShell({
           boardResetCount={boardResetCount}
           lastMaterialNotice={lastQueuedFileName}
           connectedPeerName={connectedPeer && !connectedPeer.local ? connectedPeer.name : null}
+          broadcastFullBoardSyncRef={broadcastFullBoardSyncRef}
         />
       </main>
 
