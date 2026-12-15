@@ -11,6 +11,7 @@ import {
   Tldraw,
   useTldrawUser,
   type Editor,
+  type TLRecord,
   type TLComponents,
   type TLUserPreferences,
 } from "tldraw";
@@ -113,7 +114,7 @@ export function TldrawCanvas({
     setUserPreferences,
   });
 
-  const { syncStatus, syncError, remotePeers, teacherSpotlightActive, remoteAllowStudentDraw, remoteBoardState, sendLocalStoreEntry, isApplyingRemoteRef } =
+  const { syncStatus, syncError, remotePeers, teacherSpotlightActive, remoteAllowStudentDraw, remoteBoardState, isApplyingRemoteRef } =
     useSupabaseWhiteboardSync({
       roomId,
       participant,
@@ -129,6 +130,8 @@ export function TldrawCanvas({
       roomMessageHandlerRef,
       roomMessageOpenRef,
     });
+
+  const studentDrawAllowed = participant.role === "teacher" ? allowStudentDraw : remoteAllowStudentDraw;
 
   useEffect(() => {
     if (!editor) return;
@@ -146,13 +149,55 @@ export function TldrawCanvas({
           source: entry.source,
           isApplyingRemote: isApplyingRemoteRef.current,
         });
-        sendLocalStoreEntry(entry);
+        if (isApplyingRemoteRef.current) return;
+        if (entry.source !== "user") return;
+        if (participant.role === "student" && !studentDrawAllowed) return;
+
+        const isUserAnnotation = (record: TLRecord): boolean => {
+          if (record.typeName !== "shape") return false;
+          const shape = record as unknown as { id: string; type?: string; isLocked?: boolean };
+          return !shape.id.startsWith("shape:slide-") && !(shape.type === "image" && shape.isLocked === true);
+        };
+        const currentPageId = editor.getCurrentPageId();
+        const currentPageIndex = editor.getPages().findIndex((page) => page.id === currentPageId);
+        const fallbackSlideIndex = currentPageIndex >= 0 ? currentPageIndex : 0;
+        const extractSlideIndex = (record: TLRecord): number => {
+          const parentId = (record as unknown as { parentId?: string }).parentId;
+          const match = parentId?.match(/^page:slide-(\d+)$/);
+          return match ? Number(match[1]) : fallbackSlideIndex;
+        };
+        const added = Object.values(entry.changes.added).filter(isUserAnnotation);
+        const updated = Object.values(entry.changes.updated)
+          .map(([, to]) => to)
+          .filter((record): record is TLRecord => Boolean(record) && isUserAnnotation(record));
+        const removed = Object.values(entry.changes.removed)
+          .filter(isUserAnnotation)
+          .map((record) => record.id);
+        if (added.length === 0 && updated.length === 0 && removed.length === 0) return;
+
+        const upsert = [...added, ...updated].map((shape) => ({
+          shape,
+          slideIndex: extractSlideIndex(shape),
+        }));
+        const slideIndex = upsert[0]?.slideIndex ?? fallbackSlideIndex;
+        console.log("[RoomSync] outbound patch", {
+          senderId: transport?.clientId,
+          role: participant.role,
+          upsertCount: upsert.length,
+          removedCount: removed.length,
+          slideIndex,
+        });
+        transport?.send({
+          type: "board-patch",
+          upsert,
+          removed,
+          currentPageId,
+          slideIndex,
+        });
       },
       { source: "user", scope: "document" },
     );
-  }, [editor, isApplyingRemoteRef, participant.name, participant.role, roomId, sendLocalStoreEntry]);
-
-  const studentDrawAllowed = participant.role === "teacher" ? allowStudentDraw : remoteAllowStudentDraw;
+  }, [editor, isApplyingRemoteRef, participant.name, participant.role, roomId, studentDrawAllowed]);
 
   useEffect(() => {
     if (!editor || participant.role !== "student") return;
