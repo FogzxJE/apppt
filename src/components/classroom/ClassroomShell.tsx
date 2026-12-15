@@ -27,6 +27,7 @@ import type {
   IntegrationStatus,
   ParticipantIdentity,
   PeerSummary,
+  RoomMessage,
   UserRole,
 } from "@/types/classroom";
 
@@ -59,6 +60,9 @@ export function ClassroomShell({
   const isHydrated = useIsHydrated();
   const editorRef = useRef<Editor | null>(null);
   const broadcastFullBoardSyncRef = useRef<(() => Promise<void>) | null>(null);
+  const roomMessageSendRef = useRef<((message: RoomMessage) => void) | null>(null);
+  const roomMessageHandlerRef = useRef<((message: RoomMessage) => void) | null>(null);
+  const roomMessageOpenRef = useRef<(() => void) | null>(null);
 
   const [explicitParticipant, setExplicitParticipant] =
     useState<ParticipantIdentity | null>(() => {
@@ -93,6 +97,9 @@ export function ClassroomShell({
     participant: participant ?? { id: "pending", name: "Participant", role: "student" },
     configured: integrationStatus.supabaseConfigured,
     enabled: Boolean(participant),
+    roomMessageSendRef,
+    roomMessageHandlerRef,
+    roomMessageOpenRef,
   });
 
   useEffect(() => {
@@ -220,6 +227,9 @@ export function ClassroomShell({
           connectedPeerName={connectedPeer && !connectedPeer.local ? connectedPeer.name : null}
           broadcastFullBoardSyncRef={broadcastFullBoardSyncRef}
           materialsBucket={integrationStatus.materialsBucket}
+          roomMessageSendRef={roomMessageSendRef}
+          roomMessageHandlerRef={roomMessageHandlerRef}
+          roomMessageOpenRef={roomMessageOpenRef}
         />
       </main>
 

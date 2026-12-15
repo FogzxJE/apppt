@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
-import type { ParticipantIdentity, UserRole, VideoCallState } from "@/types/classroom";
+import type { ParticipantIdentity, RoomMessage, UserRole, VideoCallState } from "@/types/classroom";
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
@@ -10,7 +10,15 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.cloudflare.com:3478" },
 ];
 
-interface UseDailyCallOptions { roomId: string; participant: ParticipantIdentity; configured: boolean; enabled: boolean; }
+interface UseDailyCallOptions {
+  roomId: string;
+  participant: ParticipantIdentity;
+  configured: boolean;
+  enabled: boolean;
+  roomMessageSendRef?: { current: ((message: RoomMessage) => void) | null };
+  roomMessageHandlerRef?: { current: ((message: RoomMessage) => void) | null };
+  roomMessageOpenRef?: { current: (() => void) | null };
+}
 
 export interface WebRTCPeerParticipant {
   id: string; name: string; role: UserRole; local: boolean;
@@ -24,6 +32,7 @@ export interface DailyCallView {
   localPreview: MediaStream | null; error: string | null;
   toggleMic: () => void; toggleCamera: () => void; toggleScreenShare: () => void;
   leave: () => Promise<void>;
+  sendRoomMessage: (message: RoomMessage) => void;
 }
 
 interface SignalPayload {
@@ -34,13 +43,14 @@ interface SignalPayload {
 
 function toStream(track: MediaStreamTrack | null): MediaStream | null { return track ? new MediaStream([track]) : null; }
 
-export function useDailyCall({ roomId, participant, configured, enabled }: UseDailyCallOptions): DailyCallView {
+export function useDailyCall({ roomId, participant, configured, enabled, roomMessageSendRef, roomMessageHandlerRef, roomMessageOpenRef }: UseDailyCallOptions): DailyCallView {
   const channelRef = useRef<ReturnType<NonNullable<ReturnType<typeof getSupabaseBrowserClient>>["channel"]> | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const remotePeerRef = useRef<WebRTCPeerParticipant | null>(null);
   const [remotePeer, setRemotePeer] = useState<WebRTCPeerParticipant | null>(null);
   const [localPreview, setLocalPreview] = useState<MediaStream | null>(null);
@@ -66,6 +76,21 @@ export function useDailyCall({ roomId, participant, configured, enabled }: UseDa
     micMuted: callState.micMuted, cameraOff: callState.cameraOff, screenSharing: callState.screenSharing,
   }), [callState, localAudioTrack, localVideoTrack, participant.id, participant.name, participant.role]);
 
+  const sendRoomMessage = useCallback((message: RoomMessage) => {
+    const dataChannel = dataChannelRef.current;
+    if (dataChannel?.readyState === "open") {
+      dataChannel.send(JSON.stringify(message));
+    }
+    console.log("[RoomSync] sent", message.type);
+  }, []);
+
+  useEffect(() => {
+    if (roomMessageSendRef) roomMessageSendRef.current = sendRoomMessage;
+    return () => {
+      if (roomMessageSendRef?.current === sendRoomMessage) roomMessageSendRef.current = null;
+    };
+  }, [roomMessageSendRef, sendRoomMessage]);
+
   const sendSignal = useCallback(async (event: string, payload: Omit<SignalPayload, "from">) => {
     await channelRef.current?.send({ type: "broadcast", event, payload: { ...payload, from: participant.id } });
   }, [participant.id]);
@@ -73,10 +98,35 @@ export function useDailyCall({ roomId, participant, configured, enabled }: UseDa
     const queued = pendingIceRef.current.splice(0);
     for (const candidate of queued) await connection.addIceCandidate(candidate);
   }, []);
+  const attachDataChannel = useCallback((dataChannel: RTCDataChannel) => {
+    if (dataChannel.label !== "classroom-sync") return;
+    dataChannelRef.current = dataChannel;
+    dataChannel.onopen = () => {
+      console.log("[RoomSync] data channel open");
+      roomMessageOpenRef?.current?.();
+    };
+    dataChannel.onmessage = (event) => {
+      try {
+        const message = JSON.parse(String(event.data)) as RoomMessage;
+        console.log("[RoomSync] received", message.type);
+        roomMessageHandlerRef?.current?.(message);
+      } catch (cause) {
+        console.warn("[RoomSync] invalid data channel message", cause);
+      }
+    };
+    dataChannel.onclose = () => {
+      if (dataChannelRef.current === dataChannel) dataChannelRef.current = null;
+    };
+  }, [roomMessageHandlerRef, roomMessageOpenRef]);
   const createConnection = useCallback(() => {
     if (peerConnectionRef.current) return peerConnectionRef.current;
     const connection = new RTCPeerConnection({ iceServers: ICE_SERVERS, iceCandidatePoolSize: 10 });
     peerConnectionRef.current = connection;
+    if (participant.role === "teacher") {
+      attachDataChannel(connection.createDataChannel("classroom-sync", { ordered: true }));
+    } else {
+      connection.ondatachannel = (event) => attachDataChannel(event.channel);
+    }
     localStreamRef.current?.getTracks().forEach((track) => connection.addTrack(track, localStreamRef.current as MediaStream));
     connection.onicecandidate = (event) => { if (event.candidate) void sendSignal("ice", { to: remotePeerRef.current?.id, candidate: event.candidate.toJSON() }); };
     connection.ontrack = (event) => {
@@ -90,7 +140,7 @@ export function useDailyCall({ roomId, participant, configured, enabled }: UseDa
       else if (["failed", "disconnected", "closed"].includes(connection.connectionState)) setStatus("waiting");
     };
     return connection;
-  }, [clearRealtimeError, sendSignal]);
+  }, [attachDataChannel, clearRealtimeError, participant.role, sendSignal]);
   const resetConnection = useCallback(() => {
     peerConnectionRef.current?.close(); peerConnectionRef.current = null; pendingIceRef.current = [];
     return createConnection();
@@ -175,6 +225,7 @@ export function useDailyCall({ roomId, participant, configured, enabled }: UseDa
       cancelled = true; if (peerReadyTimer) clearInterval(peerReadyTimer); clearRealtimeError();
       void channelRef.current?.send({ type: "broadcast", event: "leave", payload: { from: participant.id, to: remotePeerRef.current?.id } }); void channelRef.current?.unsubscribe(); channelRef.current = null;
       peerConnectionRef.current?.close(); peerConnectionRef.current = null; localStreamRef.current?.getTracks().forEach((track) => track.stop()); localStreamRef.current = null; cameraTrackRef.current = null; screenTrackRef.current = null; setLocalVideoTrack(null); setLocalAudioTrack(null);
+      dataChannelRef.current?.close(); dataChannelRef.current = null;
     };
   }, [clearRealtimeError, configured, enabled, flushIce, makeOffer, participant.id, participant.name, participant.role, resetConnection, roomId, scheduleRealtimeError, sendSignal]);
 
@@ -190,10 +241,10 @@ export function useDailyCall({ roomId, participant, configured, enabled }: UseDa
       screenTrack.onended = () => { const cameraTrack = cameraTrackRef.current; const currentSender = peerConnectionRef.current?.getSenders().find((item) => item.track?.kind === "video"); if (currentSender && cameraTrack) void currentSender.replaceTrack(cameraTrack); screenTrackRef.current = null; setLocalVideoTrack(cameraTrack); setLocalPreview(localStreamRef.current); setCallState((state) => ({ ...state, screenSharing: false })); broadcastMediaState({ screenSharing: false }); };
     } catch (cause) { if (cause instanceof DOMException && (cause.name === "NotAllowedError" || cause.name === "AbortError")) return; setErrorMessage("Screen sharing is unavailable in this browser."); }
   }, [broadcastMediaState]);
-  const leave = useCallback(async () => { await channelRef.current?.send({ type: "broadcast", event: "leave", payload: { from: participant.id, to: remotePeerRef.current?.id } }); peerConnectionRef.current?.close(); peerConnectionRef.current = null; }, [participant.id]);
+  const leave = useCallback(async () => { await channelRef.current?.send({ type: "broadcast", event: "leave", payload: { from: participant.id, to: remotePeerRef.current?.id } }); dataChannelRef.current?.close(); dataChannelRef.current = null; peerConnectionRef.current?.close(); peerConnectionRef.current = null; }, [participant.id]);
   const teacher = participant.role === "teacher" ? localParticipant : remotePeer?.role === "teacher" ? remotePeer : null;
   const student = participant.role === "student" ? localParticipant : remotePeer?.role === "student" ? remotePeer : null;
-  return { callState, status, teacher, student, localPreview, error, toggleMic, toggleCamera, toggleScreenShare, leave };
+  return { callState, status, teacher, student, localPreview, error, toggleMic, toggleCamera, toggleScreenShare, leave, sendRoomMessage };
 }
 
 export function participantVideoStream(participant: WebRTCPeerParticipant | null): MediaStream | null { return toStream(participant?.videoTrack ?? null); }

@@ -23,6 +23,7 @@ import type {
   PeerSummary,
   SyncConnectionStatus,
 } from "@/types/classroom";
+import type { RoomMessage } from "@/types/classroom";
 
 const TLDRAW_COMPONENTS: TLComponents = {
   DebugPanel: null,
@@ -52,6 +53,9 @@ interface TldrawCanvasProps {
   allowStudentDraw: boolean;
   broadcastFullBoardSyncRef?: { current: (() => Promise<void>) | null };
   materialsBucket: string;
+  roomMessageSendRef?: { current: ((message: RoomMessage) => void) | null };
+  roomMessageHandlerRef?: { current: ((message: RoomMessage) => void) | null };
+  roomMessageOpenRef?: { current: (() => void) | null };
 }
 
 export function TldrawCanvas({
@@ -65,6 +69,9 @@ export function TldrawCanvas({
   allowStudentDraw,
   broadcastFullBoardSyncRef,
   materialsBucket,
+  roomMessageSendRef,
+  roomMessageHandlerRef,
+  roomMessageOpenRef,
 }: TldrawCanvasProps) {
   const [editor, setEditor] = useState<Editor | null>(null);
 
@@ -115,6 +122,9 @@ export function TldrawCanvas({
       allowStudentDraw,
       broadcastFullBoardSyncRef,
       materialsBucket,
+      roomMessageSendRef,
+      roomMessageHandlerRef,
+      roomMessageOpenRef,
     });
 
   const studentDrawAllowed = participant.role === "teacher" ? allowStudentDraw : remoteAllowStudentDraw;

@@ -38,3 +38,23 @@ export interface PeerSummary {
   color: string;
   spotlightActive: boolean;
 }
+
+export interface ClassroomBoardSlide {
+  index: number;
+  url: string;
+  width: number;
+  height: number;
+}
+
+export interface ClassroomBoardState {
+  slides: ClassroomBoardSlide[];
+  currentSlideIndex: number;
+  allowStudentDraw: boolean;
+  revision: number;
+}
+
+export type RoomMessage =
+  | { type: "board-state"; state: ClassroomBoardState; stateUrl?: string; currentPageId?: string }
+  | { type: "classroom-control"; allowStudentDraw: boolean; currentSlideIndex?: number }
+  | { type: "request-board-state" }
+  | { type: "board-patch"; added: unknown[]; updated: unknown[]; removed: string[]; slideIndex?: number; currentPageId?: string };

@@ -15,6 +15,7 @@ import {
 import type { Editor, TLPageId } from "tldraw";
 import type { WhiteboardSyncMeta } from "@/components/classroom/TldrawCanvas";
 import type { IntegrationStatus, ParticipantIdentity } from "@/types/classroom";
+import type { RoomMessage } from "@/types/classroom";
 
 const TldrawCanvas = dynamic(
   () =>
@@ -52,6 +53,9 @@ interface WhiteboardStageProps {
   connectedPeerName?: string | null;
   broadcastFullBoardSyncRef?: { current: (() => Promise<void>) | null };
   materialsBucket: string;
+  roomMessageSendRef?: { current: ((message: RoomMessage) => void) | null };
+  roomMessageHandlerRef?: { current: ((message: RoomMessage) => void) | null };
+  roomMessageOpenRef?: { current: (() => void) | null };
 }
 
 export function WhiteboardStage({
@@ -69,6 +73,9 @@ export function WhiteboardStage({
   connectedPeerName,
   broadcastFullBoardSyncRef,
   materialsBucket,
+  roomMessageSendRef,
+  roomMessageHandlerRef,
+  roomMessageOpenRef,
 }: WhiteboardStageProps) {
   const [copiedLink, setCopiedLink] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -339,6 +346,9 @@ export function WhiteboardStage({
           allowStudentDraw={allowStudentDraw}
           broadcastFullBoardSyncRef={broadcastFullBoardSyncRef}
           materialsBucket={materialsBucket}
+          roomMessageSendRef={roomMessageSendRef}
+          roomMessageHandlerRef={roomMessageHandlerRef}
+          roomMessageOpenRef={roomMessageOpenRef}
         />
       </div>
     </div>
