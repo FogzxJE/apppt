@@ -50,6 +50,7 @@ interface WhiteboardStageProps {
   lastMaterialNotice?: string | null;
   allowStudentDraw: boolean;
   onAllowStudentDrawChange: (next: boolean) => void;
+  onSlideChange?: (nextIndex: number) => void;
   connectedPeerName?: string | null;
   broadcastFullBoardSyncRef?: { current: (() => Promise<void>) | null };
   materialsBucket: string;
@@ -68,6 +69,7 @@ export function WhiteboardStage({
   onEditorReady,
   allowStudentDraw,
   onAllowStudentDrawChange,
+  onSlideChange,
   boardResetCount,
   lastMaterialNotice,
   connectedPeerName,
@@ -115,6 +117,7 @@ export function WhiteboardStage({
     editor.setCurrentPage(pages[nextIndex].id);
     editor.zoomToFit({ animation: { duration: 150 } });
     setCurrentPageId(pages[nextIndex].id);
+    onSlideChange?.(nextIndex);
   }
 
   const currentPageIndex = Math.max(0, pages.findIndex((page) => page.id === currentPageId));

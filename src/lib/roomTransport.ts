@@ -1,6 +1,7 @@
 "use client";
 
 import type { RealtimeChannel } from "@supabase/supabase-js";
+import { useSyncExternalStore } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { ClassroomBoardState, RoomMessage, UserRole } from "@/types/classroom";
 
@@ -25,6 +26,13 @@ class RoomTransport {
   private subscribed = false;
   private channelInitialized = false;
   private latestBoardState: ClassroomBoardState | null = null;
+  private boardState: ClassroomBoardState = {
+    slides: [],
+    currentSlideIndex: 0,
+    allowStudentDraw: false,
+    revision: 0,
+  };
+  private readonly boardStateListeners = new Set<() => void>();
 
   constructor(roomId: string, identity: RoomIdentity) {
     this.roomId = roomId;
@@ -89,7 +97,37 @@ class RoomTransport {
   }
 
   getLatestBoardState(): ClassroomBoardState | null {
-    return this.latestBoardState;
+    return this.latestBoardState ?? this.boardState;
+  }
+
+  getBoardState(): ClassroomBoardState {
+    return this.boardState;
+  }
+
+  subscribeBoardState(listener: () => void): () => void {
+    this.boardStateListeners.add(listener);
+    return () => this.boardStateListeners.delete(listener);
+  }
+
+  updateTeacherBoardState(
+    updater: (previous: ClassroomBoardState) => ClassroomBoardState,
+  ): ClassroomBoardState {
+    const next = updater(this.boardState);
+    this.boardState = { ...next, revision: this.boardState.revision + 1 };
+    this.latestBoardState = this.boardState;
+    this.notifyBoardState();
+    this.send({ type: "board-state", state: this.boardState });
+    return this.boardState;
+  }
+
+  applyIncomingBoardState(incoming: ClassroomBoardState): void {
+    this.boardState = incoming;
+    this.latestBoardState = incoming;
+    this.notifyBoardState();
+  }
+
+  private notifyBoardState(): void {
+    for (const listener of this.boardStateListeners) listener();
   }
 
   on(event: string, listener: RoomTransportEventListener): () => void {
@@ -146,7 +184,11 @@ class RoomTransport {
   }
 
   send(message: RoomMessage): void {
-    if (message.type === "board-state") this.latestBoardState = message.state;
+    if (message.type === "board-state") {
+      this.boardState = message.state;
+      this.latestBoardState = message.state;
+      this.notifyBoardState();
+    }
     if (this.dataChannel?.readyState === "open") this.dataChannel.send(JSON.stringify(message));
     if (this.subscribed) void this.sendRealtime(message);
     else this.outboundQueue.push(message);
@@ -175,7 +217,7 @@ class RoomTransport {
 
   private dispatch(message: RoomMessage, via: "DC" | "RT" | "Presence"): void {
     if (!message || typeof message.type !== "string") return;
-    if (message.type === "board-state") this.latestBoardState = message.state;
+    if (message.type === "board-state") this.applyIncomingBoardState(message.state);
     console.log(`[RoomSync] received via ${via}`, message.type);
     for (const listener of this.listeners) listener(message);
   }
@@ -193,6 +235,22 @@ export function getRoomTransport(roomId: string, role: UserRole, name: string): 
   const transport = new RoomTransport(roomId, { role, name });
   transports.set(roomId, transport);
   return transport;
+}
+
+const EMPTY_BOARD_STATE: ClassroomBoardState = {
+  slides: [],
+  currentSlideIndex: 0,
+  allowStudentDraw: false,
+  revision: 0,
+};
+
+export function useRoomBoardState(roomId: string, role: UserRole): ClassroomBoardState {
+  const transport = transports.get(roomId) ?? getRoomTransport(roomId, role, role === "teacher" ? "Teacher" : "Student");
+  return useSyncExternalStore(
+    transport ? transport.subscribeBoardState.bind(transport) : () => () => {},
+    transport ? transport.getBoardState.bind(transport) : () => EMPTY_BOARD_STATE,
+    () => EMPTY_BOARD_STATE,
+  );
 }
 
 export type { RoomTransport };

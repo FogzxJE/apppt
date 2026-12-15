@@ -2,6 +2,7 @@
 
 import { AssetRecordType, PageRecordType, type Editor, type TLAssetId } from "tldraw";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import type { ClassroomBoardSlide } from "@/types/classroom";
 
 const MAX_IMAGE_WIDTH = 1600;
 
@@ -107,7 +108,7 @@ async function uploadOrEncode(page: MaterialPage, index: number, fileName: strin
   }
 }
 
-export async function placeMaterialOnBoard(editor: Editor, file: File, options: PlaceMaterialOptions): Promise<number> {
+export async function placeMaterialOnBoard(editor: Editor, file: File, options: PlaceMaterialOptions): Promise<ClassroomBoardSlide[]> {
   const pages = await getPages(file, options.onProgress);
   const urls: string[] = [];
   for (let index = 0; index < pages.length; index += 1) {
@@ -137,5 +138,10 @@ export async function placeMaterialOnBoard(editor: Editor, file: File, options: 
   if (basePage) editor.setCurrentPage(basePage);
   options.onProgress?.({ stage: "placing", current: pages.length, total: pages.length, label: "Placing worksheet on the board..." });
   editor.zoomToFit({ animation: { duration: 500 } });
-  return pages.length;
+  return pages.map((page, index) => ({
+    index,
+    url: urls[index],
+    width: page.width,
+    height: page.height,
+  }));
 }

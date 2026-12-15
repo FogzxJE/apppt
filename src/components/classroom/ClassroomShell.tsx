@@ -10,6 +10,7 @@ import {
 import { useRouter } from "next/navigation";
 import type { Editor } from "tldraw";
 import { placeMaterialOnBoard, type MaterialProgress } from "@/lib/materials";
+import { getRoomTransport, useRoomBoardState } from "@/lib/roomTransport";
 import { useDailyCall } from "@/hooks/useDailyCall";
 import { ClearBoardModal } from "@/components/classroom/ClearBoardModal";
 import { QuickJoinGate } from "@/components/classroom/QuickJoinGate";
@@ -78,7 +79,6 @@ export function ClassroomShell({
 
   // Classroom UI states
   const [followTeacher, setFollowTeacher] = useState<boolean>(false);
-  const [allowStudentDraw, setAllowStudentDraw] = useState<boolean>(false);
   const [remotePeers, setRemotePeers] = useState<PeerSummary[]>([]);
   const [clearModalOpen, setClearModalOpen] = useState<boolean>(false);
   const [boardResetCount, setBoardResetCount] = useState<number>(0);
@@ -91,6 +91,9 @@ export function ClassroomShell({
   const participant: ParticipantIdentity | null =
     explicitParticipant ??
     (isHydrated ? loadParticipantFromSession(roomId) : null);
+  const boardRole = participant?.role ?? initialRole ?? "student";
+  const boardState = useRoomBoardState(roomId, boardRole);
+  const allowStudentDraw = boardState.allowStudentDraw;
 
   const daily = useDailyCall({
     roomId,
@@ -114,8 +117,7 @@ export function ClassroomShell({
 
   const handleSyncMetaChange = useCallback((meta: WhiteboardSyncMeta) => {
     setRemotePeers(meta.remotePeers);
-    if (participant?.role === "student") setAllowStudentDraw(meta.allowStudentDraw);
-  }, [participant]);
+  }, []);
 
   const connectedPeer = daily.status === "live"
     ? (daily.teacher?.local ? daily.student : daily.teacher)
@@ -147,11 +149,16 @@ export function ClassroomShell({
     setLastQueuedFileName(file.name);
     setMaterialProgress({ stage: "reading", current: 0, total: 1, label: "Preparing material..." });
     try {
-      await placeMaterialOnBoard(editor, file, {
+      const uploadedSlides = await placeMaterialOnBoard(editor, file, {
         bucket: integrationStatus.materialsBucket,
         supabaseConfigured: integrationStatus.supabaseConfigured,
         onProgress: setMaterialProgress,
       });
+      getRoomTransport(roomId, "teacher", participant?.name ?? "Teacher")?.updateTeacherBoardState((previous) => ({
+        ...previous,
+        slides: uploadedSlides,
+        currentSlideIndex: 0,
+      }));
       await broadcastFullBoardSyncRef.current?.();
       setMaterialProgress({ stage: "placing", current: 1, total: 1, label: "Placed on the whiteboard" });
     } catch (cause) {
@@ -161,6 +168,7 @@ export function ClassroomShell({
   }
 
   function handleConfirmClearBoard() {
+    if (!participant) return;
     const editor = editorRef.current;
     if (editor) {
       editor.run(
@@ -180,6 +188,11 @@ export function ClassroomShell({
         },
         { ignoreShapeLock: true }
       );
+      getRoomTransport(roomId, "teacher", participant.name)?.updateTeacherBoardState((previous) => ({
+        ...previous,
+        slides: [],
+        currentSlideIndex: 0,
+      }));
       void broadcastFullBoardSyncRef.current?.();
     }
 
@@ -221,7 +234,18 @@ export function ClassroomShell({
           onSyncMetaChange={handleSyncMetaChange}
           onEditorReady={handleEditorReady}
           allowStudentDraw={allowStudentDraw}
-          onAllowStudentDrawChange={setAllowStudentDraw}
+          onAllowStudentDrawChange={() => {
+            getRoomTransport(roomId, participant.role, participant.name)?.updateTeacherBoardState((previous) => ({
+              ...previous,
+              allowStudentDraw: !previous.allowStudentDraw,
+            }));
+          }}
+          onSlideChange={(nextIndex) => {
+            getRoomTransport(roomId, participant.role, participant.name)?.updateTeacherBoardState((previous) => ({
+              ...previous,
+              currentSlideIndex: nextIndex,
+            }));
+          }}
           boardResetCount={boardResetCount}
           lastMaterialNotice={lastQueuedFileName}
           connectedPeerName={connectedPeer && !connectedPeer.local ? connectedPeer.name : null}
