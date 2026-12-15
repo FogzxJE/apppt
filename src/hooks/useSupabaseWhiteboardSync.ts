@@ -227,6 +227,7 @@ export function useSupabaseWhiteboardSync({
   const pendingPatchesRef = useRef<StoreDiffPayload[]>([]);
   const boardStateApplierRef = useRef<((state: ClassroomBoardState) => void) | null>(null);
   const boardPatchSenderRef = useRef<((entry: unknown) => void) | null>(null);
+  const pendingLocalEntriesRef = useRef<unknown[]>([]);
   const remotePatchApplierRef = useRef<((patch: StoreDiffPayload) => void) | null>(null);
 
   const getLocalBoardState = useCallback(() => {
@@ -251,6 +252,7 @@ export function useSupabaseWhiteboardSync({
   }, [allowStudentDraw, followTeacher, onFollowTeacherChange, participant.role]);
 
   useEffect(() => {
+    isApplyingRemoteRef.current = false;
     editorRef.current = editor;
     if (editor && pendingBoardStateRef.current && boardStateApplierRef.current) {
       const pendingState = pendingBoardStateRef.current;
@@ -293,7 +295,9 @@ export function useSupabaseWhiteboardSync({
     return editor.store.listen(
       (entry) => {
         if (isApplyingRemoteRef.current) return;
-        boardPatchSenderRef.current?.(entry);
+        if ((entry as { source?: string }).source !== "user") return;
+        if (boardPatchSenderRef.current) boardPatchSenderRef.current(entry);
+        else pendingLocalEntriesRef.current.push(entry);
       },
       { source: "user", scope: "document" },
     );
@@ -611,6 +615,9 @@ export function useSupabaseWhiteboardSync({
       }
       scheduleDiffFlush();
     };
+    for (const pendingEntry of pendingLocalEntriesRef.current.splice(0)) {
+      boardPatchSenderRef.current(pendingEntry);
+    }
 
     // 2. Local presence derivation + throttled cursor/viewport broadcast
     const syncUser = atom("brightboardSyncUser", {
