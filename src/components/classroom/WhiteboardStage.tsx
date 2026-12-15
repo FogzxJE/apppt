@@ -87,6 +87,7 @@ export function WhiteboardStage({
     allowStudentDraw: false,
     remotePeers: [],
     teacherSpotlightActive: false,
+    boardState: null,
   });
 
   const isTeacher = participant.role === "teacher";
@@ -232,6 +233,11 @@ export function WhiteboardStage({
             )}
             <span className="truncate">{statusPill.label}</span>
           </span>
+          {syncMeta.boardState && (
+            <span className="hidden md:inline-flex items-center px-2 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
+              Sync: {syncMeta.boardState.slides.length}p • {syncMeta.boardState.allowStudentDraw ? "Draw ON" : "Locked"}
+            </span>
+          )}
 
           {/* Teacher-only controls */}
           {isTeacher && <button

@@ -24,6 +24,7 @@ import type {
   SyncConnectionStatus,
 } from "@/types/classroom";
 import type { RoomMessage } from "@/types/classroom";
+import type { ClassroomBoardState } from "@/types/classroom";
 
 const TLDRAW_COMPONENTS: TLComponents = {
   DebugPanel: null,
@@ -40,6 +41,7 @@ export interface WhiteboardSyncMeta {
   allowStudentDraw: boolean;
   remotePeers: PeerSummary[];
   teacherSpotlightActive: boolean;
+  boardState?: ClassroomBoardState | null;
 }
 
 interface TldrawCanvasProps {
@@ -110,7 +112,7 @@ export function TldrawCanvas({
     setUserPreferences,
   });
 
-  const { syncStatus, syncError, remotePeers, teacherSpotlightActive, remoteAllowStudentDraw } =
+  const { syncStatus, syncError, remotePeers, teacherSpotlightActive, remoteAllowStudentDraw, remoteBoardState } =
     useSupabaseWhiteboardSync({
       roomId,
       participant,
@@ -147,8 +149,9 @@ export function TldrawCanvas({
       allowStudentDraw: studentDrawAllowed,
       remotePeers,
       teacherSpotlightActive,
+      boardState: participant.role === "student" ? remoteBoardState : null,
     });
-  }, [onSyncMetaChange, remotePeers, studentDrawAllowed, syncError, syncStatus, teacherSpotlightActive]);
+  }, [onSyncMetaChange, participant.role, remoteBoardState, remotePeers, studentDrawAllowed, syncError, syncStatus, teacherSpotlightActive]);
 
   const handleMount = useCallback(
     (mountedEditor: Editor) => {

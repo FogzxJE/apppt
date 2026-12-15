@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import {
   atom,
+  AssetRecordType,
   createPresenceStateDerivation,
   InstancePresenceRecordType,
+  PageRecordType,
   react,
   type Editor,
   type TLInstancePresence,
@@ -98,6 +100,7 @@ interface PresenceTrackState {
   updatedAt?: number;
   currentSlideIndex?: number;
   slidesCount?: number;
+  boardState?: ClassroomBoardState;
 }
 
 interface BoardStateSyncPayload {
@@ -171,6 +174,7 @@ export function useSupabaseWhiteboardSync({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [remotePeers, setRemotePeers] = useState<PeerSummary[]>([]);
   const [remoteAllowStudentDraw, setRemoteAllowStudentDraw] = useState(false);
+  const [remoteBoardState, setRemoteBoardState] = useState<ClassroomBoardState | null>(null);
 
   const channelRef = useRef<RealtimeChannel | null>(null);
   const isSubscribedRef = useRef<boolean>(false);
@@ -196,6 +200,11 @@ export function useSupabaseWhiteboardSync({
   const lastPublishedPageIdRef = useRef<TLPageId | null>(null);
   const boardRevisionRef = useRef(0);
   const boardMessageSenderRef = useRef<((message: RoomMessage) => Promise<void>) | null>(null);
+  const boardStatePublisherRef = useRef<(() => Promise<void>) | null>(null);
+  const slidesRef = useRef<ClassroomBoardState["slides"]>([]);
+  const currentSlideIndexRef = useRef(0);
+  const pendingBoardStateRef = useRef<ClassroomBoardState | null>(null);
+  const boardStateApplierRef = useRef<((state: ClassroomBoardState) => void) | null>(null);
 
   const getLocalBoardState = useCallback(() => {
     if (editorRef.current) {
@@ -220,6 +229,11 @@ export function useSupabaseWhiteboardSync({
 
   useEffect(() => {
     editorRef.current = editor;
+    if (editor && pendingBoardStateRef.current && boardStateApplierRef.current) {
+      const pendingState = pendingBoardStateRef.current;
+      pendingBoardStateRef.current = null;
+      boardStateApplierRef.current(pendingState);
+    }
     if (editor && pendingStateUrlRef.current && stateUrlApplierRef.current) {
       const stateUrl = pendingStateUrlRef.current;
       pendingStateUrlRef.current = null;
@@ -327,9 +341,78 @@ export function useSupabaseWhiteboardSync({
       };
     }
 
+    function applyClassroomBoardState(state: ClassroomBoardState) {
+      boardRevisionRef.current = state.revision;
+      slidesRef.current = state.slides;
+      currentSlideIndexRef.current = state.currentSlideIndex;
+      setRemoteBoardState(state);
+      setRemoteAllowStudentDraw(state.allowStudentDraw);
+      if (roleRef.current !== "student") return;
+      const mountedEditor = editorRef.current;
+      if (!mountedEditor) {
+        pendingBoardStateRef.current = state;
+        return;
+      }
+
+      isApplyingRemoteRef.current = true;
+      try {
+        mountedEditor.run(() => {
+          const pages = mountedEditor.getPages();
+          const firstPage = pages[0];
+          if (!firstPage) return;
+          for (const page of pages) {
+            const shapeIds = Array.from(mountedEditor.getPageShapeIds(page));
+            if (shapeIds.length) mountedEditor.deleteShapes(shapeIds);
+            if (page.id !== firstPage.id) mountedEditor.deletePage(page);
+          }
+          if (!state.slides.length) {
+            mountedEditor.updatePage({ id: firstPage.id, name: "Page 1" });
+            mountedEditor.setCurrentPage(firstPage);
+          } else {
+            state.slides.forEach((slide, index) => {
+              const pageId = index === 0
+                ? firstPage.id
+                : PageRecordType.createId(`remote-slide-${state.revision}-${index}`);
+              if (index === 0) mountedEditor.updatePage({ id: pageId, name: `Page ${index + 1}` });
+              else mountedEditor.createPage({ id: pageId, name: `Page ${index + 1}` });
+              mountedEditor.setCurrentPage(pageId);
+              const assetId = AssetRecordType.createId();
+              mountedEditor.createAssets([{
+                id: assetId,
+                typeName: "asset",
+                type: "image",
+                props: {
+                  name: `Slide ${index + 1}`,
+                  src: slide.url,
+                  w: slide.width,
+                  h: slide.height,
+                  mimeType: "image/png",
+                  isAnimated: false,
+                },
+                meta: {},
+              }]);
+              mountedEditor.createShape({
+                type: "image",
+                x: 0,
+                y: 0,
+                isLocked: true,
+                props: { assetId, w: slide.width, h: slide.height },
+              });
+              if (index === Math.min(state.currentSlideIndex, state.slides.length - 1)) mountedEditor.setCurrentPage(pageId);
+            });
+          }
+          mountedEditor.updateInstanceState({ isReadonly: !state.allowStudentDraw });
+          mountedEditor.zoomToFit();
+        }, { ignoreShapeLock: true });
+      } finally {
+        isApplyingRemoteRef.current = false;
+      }
+    }
+    boardStateApplierRef.current = applyClassroomBoardState;
+
     async function sendRoomMessage(message: RoomMessage) {
       roomMessageSendRef?.current?.(message);
-      await channel.send({ type: "broadcast", event: "room-msg", payload: message });
+      await channel.send({ type: "broadcast", event: message.type === "board-state" ? "board-state" : "room-msg", payload: message });
       const boardState = getClassroomBoardState();
       await channel.track({
         id: participant.id,
@@ -340,6 +423,7 @@ export function useSupabaseWhiteboardSync({
         allowStudentDraw: boardState.allowStudentDraw,
         currentSlideIndex: boardState.currentSlideIndex,
         slidesCount: boardState.slides.length,
+        boardState,
       } satisfies PresenceTrackState);
       console.log("[RoomSync] sent", message.type);
     }
@@ -386,6 +470,7 @@ export function useSupabaseWhiteboardSync({
         allowStudentDraw: statePayload.allowStudentDraw,
         stateUrl: statePayload.stateUrl,
         updatedAt: statePayload.updatedAt,
+        boardState: classroomState,
       } satisfies PresenceTrackState);
     }
 
@@ -394,6 +479,7 @@ export function useSupabaseWhiteboardSync({
     }
 
     if (broadcastFullBoardSyncRef) broadcastFullBoardSyncRef.current = broadcastFullBoardSync;
+    boardStatePublisherRef.current = publishBoardState;
 
     // 1. Batched document diff broadcast queue
     const pendingUpserts = new Map<string, TLRecord>();
@@ -415,12 +501,14 @@ export function useSupabaseWhiteboardSync({
         return (record as unknown as { type?: string }).type !== "image";
       });
       if (interactiveRecords.length || removed.length) {
+        const classroomState = getClassroomBoardState();
         void sendRoomMessage({
           type: "board-patch",
           added: interactiveRecords,
           updated: [],
           removed: removed.map(String),
           currentPageId: getBoardState().pageId,
+          slideIndex: classroomState.currentSlideIndex,
         });
       }
 
@@ -586,8 +674,7 @@ export function useSupabaseWhiteboardSync({
       }
       if (message.type === "board-state") {
         if (roleRef.current !== "student") return;
-        boardRevisionRef.current = message.state.revision;
-        setRemoteAllowStudentDraw(message.state.allowStudentDraw);
+        applyClassroomBoardState(message.state);
         if (message.stateUrl) {
           pendingStateUrlRef.current = message.stateUrl;
           void applyStateUrl(message.stateUrl).catch((cause) => console.error("[RoomSync] board state fetch failed", cause));
@@ -599,7 +686,7 @@ export function useSupabaseWhiteboardSync({
         if (editorRef.current) editorRef.current.updateInstanceState({ isReadonly: !message.allowStudentDraw });
         return;
       }
-      if (message.type === "board-patch" && roleRef.current === "student") {
+      if (message.type === "board-patch") {
         applyStoreDiff({
           senderId: "room-data-channel",
           currentPageId: (message.currentPageId ?? getBoardState().pageId) as TLPageId,
@@ -646,6 +733,7 @@ export function useSupabaseWhiteboardSync({
           allowStudentDraw: allowStudentDrawRef.current,
           stateUrl: latestBoardStateRef.current?.stateUrl,
           updatedAt: latestBoardStateRef.current?.updatedAt,
+          boardState: getClassroomBoardState(),
         } satisfies PresenceTrackState);
         void channel.send({ type: "broadcast", event: "teacher_view", payload: teacherView });
       }
@@ -685,6 +773,11 @@ export function useSupabaseWhiteboardSync({
       const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as ClassroomControlPayload | undefined;
       if (!data || data.senderId === participant.id) return;
       applyTeacherView(data);
+    });
+
+    channel.on("broadcast", { event: "board-state" }, (msg) => {
+      const data = ((msg as { payload?: unknown } | undefined)?.payload ?? msg) as RoomMessage;
+      if (data.type === "board-state") handleRoomMessage(data);
     });
 
     channel.on("broadcast", { event: "board-state-sync" }, (msg) => {
@@ -810,6 +903,9 @@ export function useSupabaseWhiteboardSync({
           spotlightActive: Boolean(latest.spotlightActive),
         });
         if (latest.role === "teacher") teacherPresentRef.current = true;
+        if (roleRef.current === "student" && latest.role === "teacher" && latest.boardState) {
+          applyClassroomBoardState(latest.boardState);
+        }
         if (roleRef.current === "student" && latest.role === "teacher" && latest.stateUrl) {
           setRemoteAllowStudentDraw(Boolean(latest.allowStudentDraw));
           void stateUrlApplierRef.current?.(latest.stateUrl).catch((cause) => {
@@ -878,6 +974,7 @@ export function useSupabaseWhiteboardSync({
             allowStudentDraw: allowStudentDrawRef.current,
             stateUrl: latestBoardStateRef.current?.stateUrl,
             updatedAt: latestBoardStateRef.current?.updatedAt,
+            boardState: getClassroomBoardState(),
           } : {}),
         } satisfies PresenceTrackState);
 
@@ -957,8 +1054,11 @@ export function useSupabaseWhiteboardSync({
       if (boardRetryTimer !== null) clearInterval(boardRetryTimer);
       if (broadcastFullBoardSyncRef) broadcastFullBoardSyncRef.current = null;
       boardMessageSenderRef.current = null;
+      boardStatePublisherRef.current = null;
       if (roomMessageHandlerRef) roomMessageHandlerRef.current = null;
       if (roomMessageOpenRef) roomMessageOpenRef.current = null;
+      boardStateApplierRef.current = null;
+      stateUrlApplierRef.current = null;
       unsubscribeStore();
       stopPresenceReactor();
       void channel.untrack();
@@ -989,7 +1089,7 @@ export function useSupabaseWhiteboardSync({
     } satisfies PresenceTrackState);
 
     const boardState = getLocalBoardState();
-    void boardMessageSenderRef.current?.({ type: "classroom-control", allowStudentDraw });
+    void boardStatePublisherRef.current?.();
     void channel.send({
       type: "broadcast",
       event: "classroom-control",
@@ -1026,6 +1126,7 @@ export function useSupabaseWhiteboardSync({
     syncError,
     remotePeers,
     remoteAllowStudentDraw,
+    remoteBoardState,
     teacherSpotlightActive: remotePeers.some(
       (p) => p.role === "teacher" && p.spotlightActive
     ),
